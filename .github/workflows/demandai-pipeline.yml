@@ -8,7 +8,6 @@ on:
         description: "Горизонт прогноза, дней"
         default: "30"
   push:
-    branches: [main]
     paths: ["demandai/app/**", "demandai/scripts/**", "demandai/sample_data/**", "demandai/requirements.txt", ".github/workflows/demandai-pipeline.yml"]
 
 permissions:
