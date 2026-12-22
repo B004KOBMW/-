@@ -1,0 +1,8 @@
+code,name,city,region,store_type
+ALM-01,Продукты «Алматы-Центр»,Алматы,Алматы,grocery
+AST-01,Продукты «Астана-Есиль»,Астана,Астана,grocery
+SHY-01,Продукты «Шымкент-Юг»,Шымкент,Шымкент,grocery
+ALM-E1,Техника «Алматы Mega»,Алматы,Алматы,electronics
+AST-E1,Техника «Астана Khan Shatyr»,Астана,Астана,electronics
+ALM-C1,Одежда «Алматы Dostyk»,Алматы,Алматы,clothing
+SHY-C1,Одежда «Шымкент Plaza»,Шымкент,Шымкент,clothing
