@@ -5,12 +5,16 @@ import httpx
 import numpy as np
 import pandas as pd
 import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
 
 from app import seed
 from app.config import BASE_DIR
 from app.datasets import kaggle
+from app.datasets import kaggle_names as names
+from app.db import Base
 from app.ml.base import Forecaster, weekly_wape
-from app.models import store_type_name
+from app.models import Category, Product, Store, store_type_name
 from app.services.importer import read_table
 
 BUNDLED = BASE_DIR / "sample_data" / "kaggle"
@@ -97,8 +101,40 @@ def test_weekly_wape_and_clipping():
 
 
 def test_store_type_names():
-    assert store_type_name("st03") == "Формат 3" and store_type_name("grocery") == "Продукты"
+    assert store_type_name("st03") == "Минимаркет" and store_type_name("grocery") == "Продукты"
+    assert store_type_name("st05") == "Формат 5"  # формата нет в справочнике названий
     assert store_type_name("другой") == "другой"
+
+
+def test_every_bundled_code_has_a_unique_name():
+    products, stores = (read_table((BUNDLED / f"{n}.csv").read_bytes(), f"{n}.csv") for n in ("products", "stores"))
+    for df, code in ((products, "sku"), (stores, "code")):
+        assert df["name"].is_unique
+        assert not [n for n, c in zip(df["name"], df[code]) if c in n], "название должно быть словом, а не кодом"
+    assert list(products["name"]) == [names.product_name(s) for s in products["sku"]]
+    assert list(stores["name"]) == [names.store_name(c) for c in stores["code"]]
+    assert set(products["category"]) <= set(names.CATEGORIES.values())
+    assert names.product_name("P9999") == "Товар P9999"  # код без названия не теряется
+
+
+def test_old_database_gets_names_once():
+    """База версии 4 получает названия без потери идентификаторов; то, что переименовал пользователь, не трогаем."""
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        cat = Category(name="Группа H0000")
+        db.add(cat)
+        db.flush()
+        db.add_all([Product(id=7, sku="P0103", name="Товар P0103", category_id=cat.id), Product(id=8, sku="P0536", name="Мой лимонад"),
+                    Product(id=9, sku="X1", name="Товар X1"), Store(id=3, code="S0085", name="Магазин S0085 (формат 1)")])
+        seed.set_setting(db, "dataset", {"code": "demo"})
+        assert seed.apply_names(db) == 0  # чужие данные не переименовываются
+        seed.set_setting(db, "dataset", {"code": "kaggle", "name": "Retail Sales Data"})
+        assert seed.apply_names(db) == 3
+        assert {p.id: p.name for p in db.scalars(select(Product))} == {7: "Сок апельсиновый", 8: "Мой лимонад", 9: "Товар X1"}
+        assert db.get(Store, 3).name == "Центральный" and db.get(Category, cat.id).name == "Напитки"
+        assert "условные" in seed.get_setting(db, "dataset")["note"]
+        assert seed.apply_names(db) == 0
 
 
 def test_nan_metrics_do_not_break_json():

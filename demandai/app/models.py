@@ -34,13 +34,17 @@ STORE_TYPES = {
     "electronics": "Цифровая техника",
     "clothing": "Одежда и обувь",
 }
+# форматы магазинов датасета Kaggle; названия условные, по средней площади магазинов формата
+STORE_FORMATS = {"st01": "Гипермаркет", "st02": "Супермаркет", "st03": "Минимаркет", "st04": "Универсам"}
 
 
 def store_type_name(code: str | None) -> str:
-    """Название типа магазина. Обезличенные форматы датасета (ST01, ST02 ...) показываются как «Формат 1»."""
+    """Название типа магазина. Неизвестные форматы вида ST05 показываются как «Формат 5»."""
     code = code or ""
     if code in STORE_TYPES:
         return STORE_TYPES[code]
+    if code.lower() in STORE_FORMATS:
+        return STORE_FORMATS[code.lower()]
     if code.upper().startswith("ST") and code[2:].isdigit():
         return f"Формат {int(code[2:])}"
     return code

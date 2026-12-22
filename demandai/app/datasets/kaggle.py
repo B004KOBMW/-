@@ -18,6 +18,8 @@ from pathlib import Path
 import httpx
 import pandas as pd
 
+from . import kaggle_names as names
+
 log = logging.getLogger("demandai")
 
 DATASET = "berkayalan/retail-sales-data"
@@ -133,22 +135,21 @@ def build(raw_dir: Path, out_dir: Path, license_name: str | None = None) -> dict
 
     st = stores[stores["store_id"].isin(keys["store_id"])].sort_values("store_id")
     city = "Город " + st["city_id"].str[1:].astype(int).astype(str)
-    fmt = st["storetype_id"].str[2:].astype(int).astype(str)
-    pd.DataFrame({"code": st["store_id"], "name": "Магазин " + st["store_id"] + " (формат " + fmt + ")",
+    pd.DataFrame({"code": st["store_id"], "name": st["store_id"].map(names.store_name),
                   "city": city, "region": city, "store_type": st["storetype_id"]}
                  ).to_csv(out_dir / "stores.csv", index=False, lineterminator="\n")
 
     price = sales.dropna(subset=["price"]).sort_values("date").groupby("product_id")["price"].last().round(2)
     pr = products[products["product_id"].isin(keys["product_id"])].sort_values("product_id")
-    pd.DataFrame({"sku": pr["product_id"], "name": "Товар " + pr["product_id"],
-                  "category": "Группа " + pr["hierarchy2_id"], "unit": "шт",
+    pd.DataFrame({"sku": pr["product_id"], "name": pr["product_id"].map(names.product_name),
+                  "category": pr["hierarchy2_id"].map(names.category_name), "unit": "шт",
                   "price": pr["product_id"].map(price)}
                  ).to_csv(out_dir / "products.csv", index=False, lineterminator="\n")
 
     meta = {"code": "kaggle", "name": "Retail Sales Data (Kaggle)", "url": DATASET_URL,
             "license": license_name or "CC0: Public Domain", "currency": "₺", "country": "TR",
             "synthetic": False, "gaps_unknown": True,
-            "note": "реальные продажи розничной сети в Турции, товары и магазины обезличены",
+            "note": names.NOTE,
             "source_rows": total, "rows": len(out), "series": len(keys),
             "date_from": out["date"].min(), "date_to": out["date"].max()}
     (out_dir / "dataset.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

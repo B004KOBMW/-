@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 REM DemandAI launcher for Windows. Creates .venv, installs packages, starts the server.
 echo ============================================================
-echo  DemandAI version 4.1 (real retail sales from Kaggle)
+echo  DemandAI version 5.0 (real retail sales from Kaggle)
 echo  Folder: %~dp0
 echo ============================================================
 

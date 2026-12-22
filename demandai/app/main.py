@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from .api import admin, analytics, auth, data, forecasts, ml, reports
 from .config import BASE_DIR, settings
 from .db import Base, SessionLocal, engine
-from .seed import refresh_old_demo, seed
+from .seed import apply_names, refresh_old_demo, seed
 from .services.integrations import start_scheduler, stop_scheduler
 
 # На Windows типы файлов берутся из реестра, и там .js/.css иногда записаны как text/plain –
@@ -22,7 +22,7 @@ for _ext, _type in {".js": "text/javascript", ".css": "text/css", ".svg": "image
                     ".json": "application/json", ".png": "image/png", ".woff2": "font/woff2"}.items():
     mimetypes.add_type(_type, _ext)
 
-APP_VERSION = "4.1"
+APP_VERSION = "5.0"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("demandai")
@@ -52,6 +52,7 @@ async def lifespan(app: FastAPI):
     try:
         refresh_old_demo(db)
         seed(db)
+        apply_names(db)
     finally:
         db.close()
     if settings.enable_scheduler:
@@ -109,7 +110,7 @@ app.mount("/static", NoCacheStatic(directory=static_dir), name="static")
 def _asset_version() -> str:
     """Короткий отпечаток файлов интерфейса: меняется при любом их изменении."""
     h = hashlib.sha1()
-    for name in ("index.html", "app.js", "style.css"):
+    for name in ("index.html", "app.js", "insights.js", "style.css"):
         f = static_dir / name
         if f.exists():
             h.update(f.read_bytes())

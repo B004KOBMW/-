@@ -291,8 +291,8 @@ def quality_report(db: Session) -> dict:
     df = load_sales_frame(db)
     if df.empty:
         return {"rows": 0, "series": 0, "issues": [], "summary": {}}
-    products = {p.id: p.sku for p in db.scalars(select(Product))}
-    stores = {s.id: s.code for s in db.scalars(select(Store))}
+    products = {p.id: p for p in db.scalars(select(Product))}
+    stores = {s.id: s for s in db.scalars(select(Store))}
     issues = []
     total_gaps = total_outliers = total_zero = 0
     for (pid, sid), g in df.groupby(["product_id", "store_id"]):
@@ -318,7 +318,9 @@ def quality_report(db: Session) -> dict:
         if zeros / max(len(g), 1) > 0.3:
             problems.append("редкий спрос (>30% нулевых дней), оценивать по MAE")
         if problems:
-            issues.append({"sku": products.get(pid), "store": stores.get(sid), "problems": problems})
+            p, s = products[pid], stores[sid]
+            issues.append({"sku": p.sku, "product": p.name, "product_id": p.id,
+                           "store": s.code, "store_name": s.name, "store_id": s.id, "problems": problems})
     return {
         "rows": int(len(df)),
         "series": int(df.groupby(["product_id", "store_id"]).ngroups),
