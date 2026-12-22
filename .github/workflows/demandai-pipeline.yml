@@ -44,7 +44,9 @@ jobs:
         run: |
           if python -m scripts.kaggle_dataset --raw "$RUNNER_TEMP/raw" --out "$RUNNER_TEMP/kaggle"; then
             echo "DATASET_DIR=$RUNNER_TEMP/kaggle" >> "$GITHUB_ENV"
-            if ! diff -rq "$RUNNER_TEMP/kaggle" sample_data/kaggle; then
+            # архив сравнивается по содержимому: сжатый файл зависит от версии zlib
+            if ! { zcmp "$RUNNER_TEMP/kaggle/sales.csv.gz" sample_data/kaggle/sales.csv.gz &&
+                   diff -rq --exclude=sales.csv.gz "$RUNNER_TEMP/kaggle" sample_data/kaggle; }; then
               echo "::warning::Выборка с Kaggle отличается от sample_data/kaggle в репозитории"
             fi
           else
