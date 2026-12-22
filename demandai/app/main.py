@@ -10,10 +10,13 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import admin, analytics, auth, data, forecasts, ml, reports
+from .api import admin, analytics, auth, data, forecasts, ml, reports, sectors
 from .config import BASE_DIR, settings
 from .db import Base, SessionLocal, engine
-from .seed import apply_names, ensure_forecast, refresh_old_demo, seed
+from .migrate import convert_to_tenge, migrate
+from .sectors import SectorMiddleware
+from .seed import (FAST, apply_names, ensure_forecasts, refresh_old_demo, seed, train_missing,
+                   train_rest_in_background)
 from .services.integrations import start_scheduler, stop_scheduler
 
 # На Windows типы файлов берутся из реестра, и там .js/.css иногда записаны как text/plain –
@@ -22,40 +25,26 @@ for _ext, _type in {".js": "text/javascript", ".css": "text/css", ".svg": "image
                     ".json": "application/json", ".png": "image/png", ".woff2": "font/woff2"}.items():
     mimetypes.add_type(_type, _ext)
 
-APP_VERSION = "5.0"
+APP_VERSION = "6.0"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("demandai")
 
 
-def migrate() -> None:
-    """Простая миграция для БД, созданных предыдущей версией: добавляет новые колонки."""
-    from sqlalchemy import inspect, text
-    needed = {"stores": [("store_type", "VARCHAR(20) DEFAULT 'grocery'")],
-              "forecast_requests": [("store_type", "VARCHAR(20)")],
-              "ml_models": [("wape_week", "FLOAT")]}
-    insp = inspect(engine)
-    with engine.begin() as conn:
-        for table, cols in needed.items():
-            have = {c["name"] for c in insp.get_columns(table)}
-            for name, ddl in cols:
-                if name not in have:
-                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
-                    log.info("Миграция: %s.%s добавлена", table, name)
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(engine)
-    migrate()
+    migrate(engine)
     db = SessionLocal()
     try:
         refresh_old_demo(db)
+        convert_to_tenge(db)
         seed(db)
         apply_names(db)
-        ensure_forecast(db)
+        ensure_forecasts(db, rebuild=train_missing(db, FAST))
     finally:
         db.close()
+    train_rest_in_background()
     if settings.enable_scheduler:
         start_scheduler()
     log.info("DemandAI %s (интерфейс %s) запущен из папки %s", APP_VERSION, _asset_version(), BASE_DIR)
@@ -70,7 +59,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-for r in (auth.router, data.router, forecasts.router, analytics.router, ml.router, reports.router, admin.router):
+app.add_middleware(SectorMiddleware)
+for r in (auth.router, data.router, forecasts.router, analytics.router, ml.router, reports.router, sectors.router, admin.router):
     app.include_router(r)
 
 

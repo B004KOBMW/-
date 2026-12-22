@@ -103,13 +103,23 @@ class Forecaster:
                 continue
             denom = max(float(np.mean(pred[i][keep])), 1.0)
             r = actual[i][keep] - pred[i][keep]
-            # робастная оценка σ (по медианному отклонению): разовые всплески вроде «Чёрной пятницы»
-            # не раздувают интервал на весь горизонт; снизу – пуассоновский шум √среднего
-            sigma = max(1.4826 * float(np.median(np.abs(r - np.median(r)))), 0.5 * float(np.std(r)),
+            # оценка σ – по медианному отклонению и по среднеквадратичной ошибке, которая учитывает и смещение
+            # прогноза; снизу – пуассоновский шум √среднего
+            sigma = max(1.4826 * float(np.median(np.abs(r - np.median(r)))), 0.8 * float(np.sqrt(np.mean(r ** 2))),
                         float(np.sqrt(denom)))
             self.rel_sigma[k] = sigma / denom
         if self.rel_sigma:
             self.default_rel_sigma = float(np.median(list(self.rel_sigma.values())))
+
+
+# Насколько ошибки прогноза связаны между собой: у одного товара в соседние дни сильно (если уровень спроса угадан
+# неверно, он неверен весь месяц), у разных товаров в один день слабо. Проверено на трёх отложенных месяцах.
+RHO_DAYS, RHO_SERIES = 0.7, 0.2
+
+
+def spread(square_sum, plain_sum, rho: float):
+    """Граница суммы нескольких прогнозов: между независимыми (√Σd²) и полностью связанными (Σd) ошибками."""
+    return np.sqrt((1 - rho) * square_sum + rho * plain_sum ** 2)
 
 
 def future_frame(data: SeriesData, total_len: int, use: dict) -> dict[str, np.ndarray]:

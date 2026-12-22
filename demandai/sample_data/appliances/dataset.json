@@ -1,0 +1,18 @@
+{
+  "code": "kaggle-appliances",
+  "name": "eCommerce behavior data from multi category store (REES46)",
+  "url": "https://www.kaggle.com/datasets/mkechinov/ecommerce-behavior-data-from-multi-category-store",
+  "license": "бесплатно с указанием источника (REES46, rees46.com)",
+  "currency": "₸",
+  "currency_note": "цены в тенге, как в самом магазине",
+  "country": "KZ",
+  "synthetic": false,
+  "gaps_unknown": true,
+  "promo_known": false,
+  "note": "реальные покупки в интернет-магазине; коды, бренды и категории настоящие, название составлено из категории, бренда и цены",
+  "source_rows": 6157278,
+  "rows": 7688,
+  "series": 38,
+  "date_from": "2019-10-01",
+  "date_to": "2020-04-30"
+}

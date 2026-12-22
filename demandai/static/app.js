@@ -3,7 +3,7 @@
 "use strict";
 
 const API = "/api/v1";
-const state = { token: localStorage.getItem("token"), user: null, charts: [], cache: {}, nav: 0 };
+const state = { token: localStorage.getItem("token"), user: null, charts: [], cache: {}, nav: 0, sectors: [], sector: null };
 
 const ROLE_NAMES = { admin: "Администратор", analyst: "Аналитик данных", manager: "Менеджер по закупкам", executive: "Руководитель" };
 const VIEWERS = ["manager", "analyst", "executive"];
@@ -67,6 +67,8 @@ const ICONS = {
   store: '<path d="M4 10v10h16V10"/><path d="M2.5 10L5 4h14l2.5 6z"/><path d="M10 20v-6h4v6"/>',
   sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
   server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+  phone: '<rect x="6.5" y="2.5" width="11" height="19" rx="2.6"/><path d="M10.5 18.5h3"/>',
+  drop: '<path d="M12 3s6.5 6.6 6.5 11.3A6.5 6.5 0 0 1 12 21a6.5 6.5 0 0 1-6.5-6.7C5.5 9.6 12 3 12 3z"/><path d="M9 14.8a3 3 0 0 0 2.6 2.7"/>',
   plug: '<path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0z"/><path d="M12 17v5"/>',
 };
 const ic = (name, cls = "") => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ""}</svg>`;
@@ -108,7 +110,7 @@ function registerThemes() {
       legend: { textStyle: { color: k.text2 }, icon: "roundRect", itemWidth: 11, itemHeight: 11, itemGap: 18, pageIconColor: k.text2, pageTextStyle: { color: k.text2 } },
       tooltip: { backgroundColor: k.surface, borderWidth: 0, textStyle: { color: k.text, fontSize: 13 },
         extraCssText: "border-radius:16px;box-shadow:0 14px 40px -12px rgba(20,15,50,.45);padding:11px 15px;" },
-      categoryAxis: { ...axis, splitLine: { show: false } }, valueAxis: { ...axis, axisLine: { show: false } }, timeAxis: axis,
+      categoryAxis: { ...axis, splitLine: { show: false } }, valueAxis: { ...axis, axisLine: { show: false }, axisLabel: { ...axis.axisLabel, formatter: (v) => fmt(v, 2) } }, timeAxis: axis,
       line: { symbol: "circle", symbolSize: 8, lineStyle: { width: 2.2 } },
       bar: { itemStyle: { borderRadius: [6, 6, 0, 0] } },
     });
@@ -167,6 +169,7 @@ async function api(path, { method = "GET", body, form, raw, keep = false } = {})
   const nav = state.nav;
   const headers = {};
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
+  if (state.sector) headers["X-Sector"] = state.sector;
   let payload;
   if (form) payload = form;
   else if (body !== undefined) { headers["Content-Type"] = "application/json"; payload = JSON.stringify(body); }
@@ -267,8 +270,11 @@ const datasetNote = () => {
   const d = state.cache.dataset || {};
   if (!d.name) return "";
   const name = /^https:\/\//.test(d.url || "") ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.name)}</a>` : esc(d.name);
-  return `<div class="small muted">Данные: ${name}${d.license ? ` · лицензия ${esc(d.license)}` : ""}${d.note ? ` · ${esc(d.note)}` : ""}</div>`;
+  return `<div class="small muted">Данные: ${name}${d.license ? ` · лицензия: ${esc(d.license)}` : ""}${d.note ? ` · ${esc(d.note)}` : ""}${d.currency_note ? ` · ${esc(d.currency_note)}` : ""}</div>`;
 };
+// Суммы в узких колонках: 1 234 567 ₸, а от десяти миллионов – 12,3 млн ₸
+const moneyRow = (v) => Math.abs(v) >= 1e7 ? money(v) : `${fmt(v)}\u00a0${cur()}`;
+const oneStore = () => (state.cache.stores || []).length < 2;
 const typeCodeByName = (name) => (state.cache.storeTypes || []).find((t) => t.name === name)?.code;
 const storeByName = (name) => (state.cache.stores || []).find((s) => s.name === name);
 const storeById = (id) => (state.cache.stores || []).find((s) => s.id === id);
@@ -279,16 +285,23 @@ const storeLabel = (id, name) => { const s = storeById(id); const n = s?.name ||
 const openProduct = (pid, sid) => { location.hash = `#product/${pid}${sid ? `?store=${sid}` : ""}`; };
 
 // Фильтры-капсулы: подпись видна программам чтения с экрана и во всплывающей подсказке
-const chip = (id, label, options) => `<label title="${label}"><span class="sr">${label}</span><select id="${id}">${options}</select></label>`;
+const chip = (id, label, options, hide = false) => `<label title="${label}" class="${hide ? "hidden" : ""}"><span class="sr">${label}</span><select id="${id}">${options}</select></label>`;
 const optList = (pairs, value) => pairs.map(([v, l]) => `<option value="${v}" ${String(v) === String(value) ? "selected" : ""}>${l}</option>`).join("");
+// Период не может быть длиннее истории направления: у новых наборов данных всего 5–7 месяцев
+const historyDays = () => { const s = state.sectors.find((x) => x.code === state.sector); return s?.date_from ? Math.round((new Date(s.date_to) - new Date(s.date_from)) / 864e5) + 1 : 0; };
+function periodOpts(list, value) {
+  const n = historyDays(), fit = n ? list.filter(([d]) => d <= n) : [...list];
+  if (n && n < list[list.length - 1][0] && n > (fit.length ? fit[fit.length - 1][0] : 0) + 14) fit.push([n, "Всё время"]);
+  return optList(fit, fit.some(([d]) => d === value) ? value : fit[fit.length - 1]?.[0]);
+}
 const productOpt = (p) => `${p.name} (${p.sku})`;
 const storeOpt = (s) => s.name.includes(s.code) ? s.name : `${s.name} (${s.code})`;
 
 // Связанные фильтры «тип магазина → магазин → категория (→ товар)»
 async function typeFilters(prefix, { allStores = "Вся сеть", products = false } = {}) {
   const c = await lookups();
-  return chip(`${prefix}-type`, "Тип магазина", optList([["", "Все типы"], ...c.storeTypes.map((t) => [t.code, esc(t.name)])]))
-    + chip(`${prefix}-store`, "Магазин", opts(c.stores, storeOpt, allStores))
+  return chip(`${prefix}-type`, "Тип магазина", optList([["", "Все типы"], ...c.storeTypes.map((t) => [t.code, esc(t.name)])]), c.storeTypes.length < 2)
+    + chip(`${prefix}-store`, "Магазин", opts(c.stores, storeOpt, allStores), oneStore())
     + chip(`${prefix}-cat`, "Категория", opts(c.categories, (x) => x.name, "Все категории"))
     + (products ? chip(`${prefix}-prod`, "Товар", opts(c.products, productOpt, "Все товары")) : "");
 }
@@ -352,7 +365,7 @@ async function login(e) {
 }
 function logout() {
   if (state.token) api("/auth/logout", { method: "POST" }).catch(() => {});
-  state.token = null; state.user = null; state.cache = {}; localStorage.removeItem("token");
+  state.token = null; state.user = null; state.cache = {}; state.sector = null; state.sectors = []; localStorage.removeItem("token");
   state.nav++; disposeCharts(); clearInterval(state.poll); closePopovers(); closeModal();
   $("#app-view").classList.add("hidden"); $("#login-view").classList.remove("hidden");
   document.title = "DemandAI – прогнозирование спроса";
@@ -388,6 +401,31 @@ $("#forgot-link").addEventListener("click", (e) => {
 // ------------------------------------------------------------------ каркас приложения
 const closePopovers = () => { $("#notif-panel").classList.add("hidden"); $("#user-panel").classList.add("hidden"); };
 const myPages = () => PAGES.filter((p) => p.roles.includes(state.user?.role));
+// ---- направления: у каждого свои данные, товары, модель и прогнозы
+const SECTOR_PAGES = PAGES.filter((p) => p.id !== "admin" && p.id !== "profile").map((p) => p.id);
+async function loadSectors() {
+  if (!can(...VIEWERS)) { state.sectors = []; state.sector = null; return; }
+  state.sectors = await api("/sectors", { keep: true });
+  const by = (code) => state.sectors.find((s) => s.code === code), saved = by(state.sector) || by(localStorage.getItem("sector"));
+  state.sector = (saved || state.sectors.find((s) => s.rows) || state.sectors[0]).code;
+  paintSectors();
+}
+function paintSectors() {
+  $("#sectorbar").innerHTML = state.sectors.map((s) => `<button type="button" class="sector" data-s="${s.code}" aria-pressed="${s.code === state.sector}" title="${s.rows ? `${s.products} ${plural(s.products, "товар", "товара", "товаров")}, данные с ${fdate(s.date_from)} по ${fdate(s.date_to)}` : "Данные ещё не загружены"}"><span class="ico">${ic(s.icon)}</span>${esc(s.name)}</button>`).join("");
+  $$("#sectorbar .sector").forEach((b) => b.onclick = () => setSector(b.dataset.s));
+}
+function setSector(code) {
+  if (code === state.sector || !state.sectors.some((s) => s.code === code)) return;
+  state.sector = code; localStorage.setItem("sector", code);
+  // номера товаров, магазинов и прогнозов у каждого направления свои
+  Object.assign(state, { cache: {}, kDays: null, recReq: null });
+  paintSectors(); loadModelInfo();
+  const at = parseHash(), page = PAGES.find((p) => p.id === at.id) || {};
+  const to = !SECTOR_PAGES.includes(at.id) ? "#dashboard" : page.hidden ? `#${page.parent}` : `#${at.id}`;
+  if (location.hash === to) route(); else location.hash = to;
+}
+const sectorNow = () => state.sectors.find((s) => s.code === state.sector) || {};
+
 const TAB_COUNT = 4;       // сколько разделов видно в нижней панели на телефоне, остальные – под «Ещё»
 
 function paintUser() {
@@ -410,12 +448,12 @@ async function loadModelInfo() {
   if (!can(...VIEWERS)) { el.classList.add("hidden"); return; }
   try {
     const a = (await api("/models")).find((m) => m.is_active);
-    el.innerHTML = a ? `<b>${esc(a.name)}</b>активная модель, ошибка за неделю ${fmt(a.wape_week ?? a.wape, 1)} %, обучена ${fdate(a.created_at)}` : "<b>Модель не обучена</b>";
+    el.innerHTML = a ? `<b>${esc(a.name)}</b>активная модель направления «${esc(sectorNow().name)}», ошибка на неделю вперёд ${fmt(a.error, 1)} %, обучена ${fdate(a.created_at)}` : "<b>Модель не обучена</b>";
   } catch (_) { el.classList.add("hidden"); }
 }
 
 async function start() {
-  try { state.user = await api("/auth/me"); } catch (_) { return logout(); }
+  try { state.sector = null; state.user = await api("/auth/me"); await loadSectors(); } catch (_) { return logout(); }
   $("#login-view").classList.add("hidden"); $("#app-view").classList.remove("hidden");
   const pages = myPages().filter((p) => !p.hidden);
   $("#mainnav").innerHTML = pages.map((p) => `<a href="#${p.id}" data-page="${p.id}">${p.title}</a>`).join("");
@@ -445,6 +483,9 @@ function route(keepScroll = false) {
   const nav = ++state.nav;             // ответы, пришедшие для уже закрытой страницы, отбрасываются в api()
   $$("[data-page]").forEach((a) => a.classList.toggle("active", a.dataset.page === (page.parent || page.id)));
   document.title = `${page.title} – DemandAI`;
+  const bar = $("#sectorbar"), on = $('.sector[aria-pressed="true"]', bar);
+  bar.classList.toggle("hidden", !state.sectors.length || !SECTOR_PAGES.includes(page.id));
+  if (on) bar.scrollLeft = on.offsetLeft - bar.offsetLeft - (bar.clientWidth - on.offsetWidth) / 2;      // на телефоне лента шире экрана
   closePopovers();
   disposeCharts(); clearInterval(state.poll);
   const y = window.scrollY;
@@ -531,7 +572,7 @@ function treemap(el, items, onClick) {
   el.innerHTML = cells.map((c, n) => {
     const s = Math.min(shades.length - 1, Math.floor(n / 2)), dark = theme() === "dark" || s < 2;
     const bw = c.w - gap, bh = c.h - gap, withValue = bh > 52 && bw > 58, lines = Math.max(1, Math.min(4, Math.floor((bh - 18) / 17) - withValue));
-    const text = bw < 46 || bh < 30 ? "" : `<b style="font-weight:600;overflow:hidden;flex:none;hyphens:auto;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:${lines}">${esc(c.name)}</b>${withValue ? `<span style="opacity:.85">${fshort(c.value)}</span>` : ""}`;
+    const text = bw < 62 || bh < 30 ? "" : `<b style="font-weight:600;overflow:hidden;flex:none;hyphens:auto;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:${lines}">${esc(c.name)}</b>${withValue ? `<span style="opacity:.85">${fshort(c.value)}</span>` : ""}`;
     return `<button type="button" data-i="${n}" title="${esc(c.name)}${c.code ? ` (${esc(c.code)})` : ""}: ${fmt(c.value)} ${cur()}" style="position:absolute;border:0;text-align:left;overflow:hidden;font-size:13px;line-height:1.3;padding:9px 11px;border-radius:${Math.min(16, bw / 3, bh / 3)}px;left:${c.x}px;top:${c.y}px;width:${bw}px;height:${bh}px;display:flex;flex-direction:column;justify-content:flex-start;${c.rest ? `background:${k.ramp[0]};color:${k.text2};cursor:default` : `background:${shades[s]};color:${dark ? "#fff" : "#2a2543"};cursor:pointer`}">${text}</button>`;
   }).join("");
   $$("button", el).forEach((b) => b.onclick = () => { const c = cells[+b.dataset.i]; if (!c.rest && onClick) onClick(c); });
@@ -550,6 +591,8 @@ const weekSums = (arr, fromEnd = true) => {
   for (let i = 0; i < n; i += 7) out.push(a.slice(i, i + 7).reduce((x, y) => x + (y || 0), 0));
   return out;
 };
+// Сколько дней в каждой неделе без данных в источнике (null в ряду)
+const weekGaps = (arr) => weekSums(arr.map((v) => v === null ? 1 : 0));
 const addDays = (iso, n) => { const d = new Date(`${iso}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 
 // Горизонтальные столбцы с подписью значения на конце
@@ -585,6 +628,7 @@ function rowSpark(hist, pred) {
 function requestScope(r) {
   const c = state.cache, by = (list, id) => (list || []).find((x) => x.id === id)?.name;
   const what = r.product_ids?.length ? r.product_ids.map((id) => by(c.products, id)).filter(Boolean).join(", ") : by(c.categories, r.category_id) || "Все товары";
+  if (oneStore()) return what;
   const where = by(c.stores, r.store_id) || (c.storeTypes || []).find((t) => t.code === r.store_type)?.name || "вся сеть";
   return `${what} · ${where}`;
 }
@@ -593,7 +637,7 @@ VIEWS.dashboard = async (at) => {
   const filters = await typeFilters("k");
   $("#content").innerHTML = `
     <div class="page-head"><div class="titles"><h2 id="k-title">Обзор</h2><p id="k-sub"></p></div>
-      <div class="chips">${chip("k-days", "Период", optList([[30, "30 дней"], [90, "90 дней"], [180, "180 дней"], [365, "Год"]], state.kDays || 90))}${filters}
+      <div class="chips">${chip("k-days", "Период", periodOpts([[30, "30 дней"], [90, "90 дней"], [180, "180 дней"], [365, "Год"]], state.kDays || 90))}${filters}
         <button class="cap round" id="k-export" title="Скачать отчёт в PDF">${ic("download")}</button></div></div>
     <div id="k-body" class="stack"></div>${datasetNote()}`;
   const preset = at?.q.get("store"); if (preset) $("#k-store").value = preset;
@@ -614,41 +658,44 @@ VIEWS.dashboard = async (at) => {
 };
 
 function drawDashboard(k, o, days) {
-  const c = k.cards, K = ink(), ch = c.revenue_change, A = o.attention, F = o.forecast;
+  const c = k.cards, K = ink(), ch = c.revenue_change, A = o.attention, F = o.forecast, P = k.period, single = oneStore(), stock = c.days_of_supply !== null;
   $("#k-title").textContent = ch === null ? "Выручка за период" : Math.abs(ch) < 1 ? "Выручка почти не изменилась" : `Выручка ${ch > 0 ? "выросла" : "снизилась"} на ${fmt(Math.abs(ch))} %`;
   const y = o.period.to.slice(0, 4);
-  $("#k-sub").textContent = `Сравнение с прошлыми ${days} днями. Данные с ${fday(o.period.from)} по ${fday(o.period.to)} ${y} года`;
-  const supply = c.days_of_supply, better = o.naive_wape_week !== null && o.naive_wape_week !== undefined;
+  const even = P.days_with_data === P.days && P.prev_days === P.days;
+  $("#k-sub").textContent = `${ch === null ? "Более ранних данных для сравнения нет" : even ? `Сравнение с прошлыми ${P.days} днями` : `Сравнение среднего дня с прошлыми ${P.prev_days < P.days * .9 ? P.prev_days : P.days} днями`}. Данные с ${fday(P.from)} по ${fday(P.to)} ${y} года`;
+  const supply = c.days_of_supply, naive = o.naive_error !== null && o.naive_error !== undefined;
   $("#k-body").innerHTML = `
     <div class="bento">
-      <section class="block lav s8 col"><div class="card-head"><h3>Продажи и прогноз по неделям</h3>${legend([K.fact, "продажи"], [K.fc, "прогноз ИИ"])}${seg("k-metric", [["revenue", `Выручка`], ["quantity", "Штуки"]], "revenue")}</div>
+      <section class="block lav s8 col"><div class="card-head"><h3>Продажи и прогноз по неделям</h3>${legend([K.fact, "продажи"], ...(P.days_with_data < P.days ? [[`color-mix(in srgb, ${K.fact} 50%, transparent)`, "есть дни без данных"]] : []), [K.fc, "прогноз ИИ"])}${seg("k-metric", [["revenue", "Выручка"], ["quantity", "Количество"]], "revenue")}</div>
         <div class="hero-nums" id="k-nums"></div><div class="chart fill" id="ch-weeks" style="min-height:280px"></div></section>
-      <section class="block coral s4 col"><div class="card-head"><h3>Требует внимания</h3>${seg("k-att", [["out", "Закончатся"], ["exc", "Излишки"]], "out")}</div>
+      <section class="block coral s4 col"><div class="card-head"><h3>${stock ? "Требует внимания" : "Спрос меняется"}</h3>${seg("k-att", stock ? [["out", "Закончатся"], ["exc", "Излишки"]] : [["up", "Растёт"], ["down", "Падает"]], stock ? "out" : "up")}</div>
         <div class="col grow" id="k-attn"></div></section>
-      <section class="block ink s3 col"><h3>Точность за неделю</h3><div class="chart" id="ch-acc" style="height:150px;margin:auto 0"></div>
-        <div class="small muted" style="text-align:center">${c.forecast_accuracy === null ? "модель не обучена" : better ? `простой расчёт по средним: ${fmt(Math.max(0, 100 - o.naive_wape_week))} %` : esc(c.active_model || "")}</div></section>
-      <section class="block lime s3"><h3>Запаса хватит</h3><div class="num-big" style="margin-top:8px">${supply ? `на ${fmt(supply)} ${plural(Math.round(supply), "день", "дня", "дней")}` : "нет данных"}</div>
+      <section class="block ink s3 col"><h3>Точность на неделю вперёд</h3><div class="chart" id="ch-acc" style="height:150px;margin:auto 0"></div>
+        <div class="small muted" style="text-align:center">${c.forecast_accuracy === null ? "модель не обучена" : `по каждому товару${c.accuracy_total !== null ? `, по всему спросу ${fmt(c.accuracy_total)} %` : ""}${naive ? `<br>простой расчёт по средним: ${fmt(Math.max(0, 100 - o.naive_error))} %` : ""}`}</div></section>
+      ${stock ? "" : `<section class="block lime s3 col"><h3>Средняя цена продажи</h3><div class="num-big" style="margin:8px 0 10px">${fmt(c.avg_price)} ${cur()}</div><div>${c.avg_price_change === null ? "" : `<span class="delta">${pct0(c.avg_price_change)}</span> <span class="small muted">к прошлому периоду</span>`}</div>
+        <div class="small muted" style="margin-top:auto;padding-top:14px">Остатков на складе в этих данных нет, поэтому запас в днях не считается</div></section>`}
+      <section class="block lime s3 ${stock ? "" : "hidden"}"><h3>Запаса хватит</h3><div class="num-big" style="margin-top:8px">${supply ? `на ${fmt(supply)} ${plural(Math.round(supply), "день", "дня", "дней")}` : "нет данных"}</div>
         <div class="dots" aria-hidden="true">${Array.from({ length: 30 }, (_, i) => `<i class="${supply && i < Math.round(supply) ? "on" : ""}"></i>`).join("")}</div>
         <div class="small muted" style="margin-top:14px">товара не было ${fmt(c.stockout_rate, 1)} % дней</div></section>
       <section class="block s6"><div class="card-head"><h3>Когда покупают больше</h3><span class="sub">${theme() === "dark" ? "светлее" : "темнее"} – больше продаж</span></div><div id="k-heat"></div></section>
-      <section class="block s7"><div class="card-head"><h3>Магазины</h3><span class="sub">выручка и изменение к прошлому периоду</span></div><div id="k-stores"></div></section>
-      <section class="block s5 col"><div class="card-head"><h3>Что приносит выручку, ${cur()}</h3>${seg("k-tree", [["product", "Товары"], ["category", "Категории"]], "product")}</div><div id="k-map" class="grow" style="min-height:360px"></div></section>
+      <section class="block s7"><div class="card-head"><h3>${single ? "Лидеры продаж" : "Магазины"}</h3><span class="sub">выручка и изменение к прошлому периоду</span></div><div id="k-stores"></div></section>
+      <section class="block s5 col"><div class="card-head"><h3>Что приносит выручку, ${cur()}</h3>${seg("k-tree", [["product", "Товары"], ["category", "Категории"]], single ? "category" : "product")}</div><div id="k-map" class="grow" style="min-height:360px"></div></section>
     </div>`;
 
   const weeks = (metric) => {
-    const hist = weekSums(k.daily[metric]), next = weekSums(F[metric].pred, false), n = hist.length, all = [...hist, ...next];
+    const gaps = weekGaps(k.daily[metric]), hist = weekSums(k.daily[metric]), next = weekSums(F[metric].pred, false), n = hist.length, all = [...hist, ...next];
     const total = c[metric === "revenue" ? "revenue" : "units"], ahead = F[metric].pred.reduce((a, b) => a + b, 0);
     const val = (v) => metric === "revenue" ? money(v) : `${fshort(v)} шт`;
-    $("#k-nums").innerHTML = `<div><div class="num-big">${val(total)}</div><div class="small">${metric === "revenue" ? "выручка" : "продано"} за ${days} дней</div></div>
+    $("#k-nums").innerHTML = `<div><div class="num-big">${val(total)}</div><div class="small">${metric === "revenue" ? "выручка" : "продано"} за ${P.days} дней</div></div>
       ${F.horizon ? `<div><div class="num-big">${val(ahead)}</div><div class="small">ожидается за следующие ${F.horizon} дней</div></div>` : `<div class="small" style="align-self:center">Прогноза по сети ещё нет: постройте его в разделе «Прогноз»</div>`}`;
     const from = (i) => addDays(o.period.to, 1 + 7 * (i - n));
-    const div = Math.max(...all) >= 1e4 ? 1000 : 1;
+    const top = Math.max(...all), [div, unit] = top >= 1e9 ? [1e9, " млрд"] : top >= 1e6 ? [1e6, " млн"] : top >= 1e4 ? [1e3, " тыс."] : [1, ""];
     chart($("#ch-weeks"), {
       grid: { left: $("#ch-weeks").clientWidth < 760 ? 22 : 10, right: 4, top: 30, bottom: 26 },
-      tooltip: { trigger: "axis", axisPointer: { type: "shadow", shadowStyle: { color: "rgba(106,81,224,.10)" } }, formatter: (p) => `${fday(from(p[0].dataIndex))} – ${fday(addDays(from(p[0].dataIndex), 6))}<br>${p[0].dataIndex < n ? "Продажи" : "Прогноз"}: <b>${val(p[0].value)}</b>` },
+      tooltip: { trigger: "axis", axisPointer: { type: "shadow", shadowStyle: { color: "rgba(106,81,224,.10)" } }, formatter: (p) => `${fday(from(p[0].dataIndex))} – ${fday(addDays(from(p[0].dataIndex), 6))}<br>${p[0].dataIndex < n ? "Продажи" : "Прогноз"}: <b>${val(p[0].value)}</b>${gaps[p[0].dataIndex] ? `<br>за ${gaps[p[0].dataIndex]} ${plural(gaps[p[0].dataIndex], "день", "дня", "дней")} данных нет` : ""}` },
       xAxis: { type: "category", data: all.map((_, i) => fday(from(i))), axisLine: { show: false }, axisLabel: { color: K.onLav, hideOverlap: true } }, yAxis: { type: "value", show: false },
-      series: [{ type: "bar", barWidth: "66%", barMaxWidth: 46, data: all.map((v, i) => ({ value: +v.toFixed(2), itemStyle: { color: i < n ? K.fact : K.fc, borderRadius: all.length > 30 ? 4 : 11 } })),
-        label: { show: true, position: "top", color: K.text, fontWeight: 600, formatter: (p) => all.length <= 20 && (p.dataIndex % 4 === 0 || p.dataIndex === n) ? `${fmt(p.value / div, div > 1 ? 1 : 0)}${div > 1 ? " тыс." : ""}` : "" } }],
+      series: [{ type: "bar", barWidth: "66%", barMaxWidth: 46, data: all.map((v, i) => ({ value: +v.toFixed(2), itemStyle: { color: i < n ? K.fact : K.fc, opacity: gaps[i] ? .5 : 1, borderRadius: all.length > 30 ? 4 : 11 } })),
+        label: { show: true, position: "top", color: K.text, fontWeight: 600, formatter: (p) => all.length <= 20 && (p.dataIndex % 4 === 0 || p.dataIndex === n) ? `${fmt(p.value / div, div < 2 || p.value / div >= 100 ? 0 : p.value / div >= 10 ? 1 : 2)}${unit}` : "" } }],
     });
   };
   weeks("revenue"); bindSeg("k-metric", weeks);
@@ -667,14 +714,23 @@ function drawDashboard(k, o, days) {
       ${out && can("manager", "executive") ? `<a class="btn primary wide" style="margin-top:auto" href="#purchases">${can("manager") ? "Перейти к заказу" : "Смотреть закупки"}${ic("arrow")}</a>` : `<a class="btn primary wide" style="margin-top:auto" href="#scenario">${out ? "Проверить сценарий" : "Посчитать скидку"}${ic("arrow")}</a>`}`;
     $$("#k-attn .att").forEach((el) => { el.onclick = () => openProduct(el.dataset.p, el.dataset.s); el.onkeydown = (e) => e.key === "Enter" && el.onclick(); });
   };
-  attn("out"); bindSeg("k-att", attn);
+  // без остатков на складе вместо дефицита показываем товары, спрос на которые меняется сильнее всего
+  const trend = (mode) => {
+    const T = o.trends, list = T[mode] || [], n = T.counts ? T.counts[mode] : 0, up = mode === "up", top = Math.max(...list.map((x) => Math.abs(x.change)), 1);
+    $("#k-attn").innerHTML = `<div class="att-top"><div class="n">${n}</div><div class="small muted">${plural(n, "товар", "товара", "товаров")} из ${T.counts ? T.counts.all : 0}: по прогнозу спрос будет ${up ? "выше" : "ниже"}, чем в последние четыре недели</div></div>
+      <div style="margin-bottom:16px">${list.map((x) => `<div class="att" data-p="${x.product_id}" role="link" tabindex="0"><div style="min-width:0"><b title="${esc(x.product)}">${esc(x.product)}</b><div class="small muted">${esc(x.sku)} · с ${fmt(x.was, 1)} до ${fmt(x.now, 1)} в день</div></div>
+        <div class="meter"><i style="width:${Math.max(5, Math.abs(x.change) / top * 100)}%"></i></div><div class="t">${pct0(x.change)}</div></div>`).join("") || `<div class="small muted">Таких товаров нет</div>`}</div>
+      <a class="btn primary wide" style="margin-top:auto" href="#forecast">Открыть прогноз${ic("arrow")}</a>`;
+    $$("#k-attn .att").forEach((el) => { el.onclick = () => openProduct(el.dataset.p); el.onkeydown = (e) => e.key === "Enter" && el.onclick(); });
+  };
+  if (stock) { attn("out"); bindSeg("k-att", attn); } else { trend("up"); bindSeg("k-att", trend); }
 
   gauge($("#ch-acc"), c.forecast_accuracy);
 
   // тепловая карта «день недели × неделя», не больше 26 последних недель
   const by = Object.fromEntries(k.daily.dates.map((d, i) => [d, k.daily.quantity[i]]));
-  const cols = Math.min(26, Math.ceil(days / 7)), end = o.period.to, wd = (new Date(`${end}T12:00:00Z`).getUTCDay() + 6) % 7, first = addDays(end, -wd - 7 * (cols - 1));
-  const cells = Array.from({ length: 7 * cols }, (_, i) => { const d = addDays(first, (i % cols) * 7 + Math.floor(i / cols)); return { d, v: by[d] }; });
+  const cols = Math.min(26, Math.ceil(P.days / 7)), end = P.to, wd = (new Date(`${end}T12:00:00Z`).getUTCDay() + 6) % 7, first = addDays(end, -wd - 7 * (cols - 1));
+  const cells = Array.from({ length: 7 * cols }, (_, i) => { const d = addDays(first, (i % cols) * 7 + Math.floor(i / cols)); return { d, v: by[d] ?? undefined }; });
   const vals = cells.map((x) => x.v).filter((v) => v !== undefined), lo = Math.min(...vals), hi = Math.max(...vals);
   $("#k-heat").innerHTML = `<div class="heat" style="grid-template-columns:26px repeat(${cols},minmax(0,1fr))">${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((n, r) => `<span>${n}</span>` + cells.slice(r * cols, (r + 1) * cols).map((x) =>
     `<i title="${fdate(x.d)}: ${x.v === undefined ? "нет данных" : fmt(x.v) + " шт"}" style="background:${x.v === undefined ? "var(--surface-2)" : K.ramp[Math.min(6, Math.floor((x.v - lo) / (hi - lo || 1) * 7))]}"></i>`).join("")).join("")}
@@ -682,12 +738,19 @@ function drawDashboard(k, o, days) {
 
   const paintStores = (all) => {
     $("#k-stores").innerHTML = (all ? o.stores : o.stores.slice(0, 7)).map((s) => `<div class="store-row click" data-s="${s.store_id}" role="link" tabindex="0">${typeBadge(typeCodeByName(s.store_type), s.store_type)}<div style="min-width:0"><b>${esc(s.store)}</b><div class="small muted">${esc(storeCode(s.store_id))} · ${esc(s.store_type.toLowerCase())}</div></div>
-      ${svgSpark(s.weekly)}<div class="r num"><b>${fmt(s.revenue)} ${cur()}</b><div class="small muted">${fmt(s.share, 1)} %</div></div><div class="r">${deltaTag(s.change)}</div></div>`).join("")
+      ${svgSpark(s.weekly)}<div class="r num"><b>${moneyRow(s.revenue)}</b><div class="small muted">${fmt(s.share, 1)} %</div></div><div class="r">${deltaTag(s.change)}</div></div>`).join("")
       + (!all && o.stores.length > 7 ? `<button class="btn" id="k-more" style="margin-top:10px">Показать все ${o.stores.length}</button>` : "");
     $$("#k-stores .store-row").forEach((el) => { el.onclick = () => { const s = $("#k-store"); s.value = s.value === el.dataset.s ? "" : el.dataset.s; s.dispatchEvent(new Event("change")); window.scrollTo({ top: 0, behavior: "smooth" }); }; el.onkeydown = (e) => e.key === "Enter" && el.onclick(); });
     const more = $("#k-more"); if (more) more.onclick = () => paintStores(true);
   };
-  paintStores(false);
+  const paintLeaders = (all) => {
+    $("#k-stores").innerHTML = (all ? o.products : o.products.slice(0, 7)).map((p, i) => `<div class="store-row click" data-p="${p.product_id}" role="link" tabindex="0"><div class="type-badge" style="background:${PASTEL[i % PASTEL.length]}">${i + 1}</div><div style="min-width:0"><b>${esc(p.product)}</b><div class="small muted">${esc(p.sku)} · ${esc((p.category || "").toLowerCase())}</div></div>
+      ${svgSpark(p.weekly)}<div class="r num"><b>${moneyRow(p.revenue)}</b><div class="small muted">${fmt(p.share, 1)} %</div></div><div class="r">${deltaTag(p.change)}</div></div>`).join("")
+      + (!all && o.products.length > 7 ? `<button class="btn" id="k-more" style="margin-top:10px">Показать все ${o.products.length}</button>` : "");
+    $$("#k-stores .store-row").forEach((el) => { el.onclick = () => openProduct(el.dataset.p); el.onkeydown = (e) => e.key === "Enter" && el.onclick(); });
+    const more = $("#k-more"); if (more) more.onclick = () => paintLeaders(true);
+  };
+  (single ? paintLeaders : paintStores)(false);
 
   const map = (mode) => {
     let items;
@@ -703,7 +766,7 @@ function drawDashboard(k, o, days) {
       const opt = [...$("#k-cat").options].find((e) => e.textContent === x.name); if (opt) { $("#k-cat").value = opt.value; $("#k-cat").dispatchEvent(new Event("change")); }
     });
   };
-  map("product"); bindSeg("k-tree", map);
+  map(segVal("k-tree")); bindSeg("k-tree", map);
   state.onResize = () => $("#k-map") && map(segVal("k-tree"));
 }
 
@@ -723,7 +786,7 @@ VIEWS.forecast = async () => {
   $("#content").innerHTML = `
     ${pageHead("Прогноз спроса", canMake ? "Выберите, что считать, и нажмите «Построить»" : "Выберите готовый прогноз")}
     ${canMake ? `<div class="chips">${filters}${chip("f-h", "Горизонт", optList([[7, "7 дней"], [14, "14 дней"], [30, "30 дней"], [90, "90 дней"]], 30))}
-      ${chip("f-model", "Модель", opts(models, (m) => `${m.name}, ошибка ${fmt(m.wape_week ?? m.wape, 1)} %`, "Лучшая модель"))}
+      ${chip("f-model", "Модель", opts(models, (m) => `${m.name}, ошибка ${fmt(m.error, 1)} %`, "Лучшая модель"))}
       <button class="btn primary" id="f-run" style="min-height:44px">${ic("play")}Построить</button></div>` : ""}
     <div class="strip" id="f-list"></div>
     <div id="f-result" class="stack"><div class="card">${empty(canMake ? "Постройте первый прогноз" : "Прогнозов пока нет", "trend")}</div></div>`;
@@ -789,7 +852,7 @@ async function showForecast(id, productId, storeId) {
   const order = { up: (a, b) => ch(b, -1e9) - ch(a, -1e9), down: (a, b) => ch(a, 1e9) - ch(b, 1e9), qty: (a, b) => b.total_pred - a.total_pred }[state.fcSort];
   const sorted = order ? [...f.series].sort(order) : f.series;
   $("#f-result").innerHTML = `
-    <section class="block lav"><div class="card-head"><h3>${sel ? `${esc(sel.product)} · ${storeLabel(sel.store_id, sel.store)}` : esc(requestScope(r))}</h3>${legend([K.fact, "продажи"], [K.fc, "прогноз и его границы 80 % и 95 %"])}${exportBtns('data-exp="1"')}</div>
+    <section class="block lav"><div class="card-head"><h3>${sel ? `${esc(sel.product)} · ${storeLabel(sel.store_id, sel.store)}` : esc(requestScope(r))}</h3>${legend([K.fact, "продажи"], [K.fc, "прогноз и его вероятные границы"])}${exportBtns('data-exp="1"')}</div>
       <div class="hero-nums"><div><div class="num-big">${fmt(total)} шт</div><div class="small">за ${r.horizon_days} дней с ${fday(r.start_date)}</div></div>
         <div><div class="num-big">${pct0(change)}</div><div class="small">к таким же дням до прогноза</div></div>
         ${sel ? `<div style="align-self:center" class="chips"><button class="btn sm" id="f-all">${ic("back")}Все ${f.series.length} ${plural(f.series.length, "ряд", "ряда", "рядов")}</button><a class="btn sm" href="#product/${sel.product_id}?store=${sel.store_id}">Карточка товара</a></div>` : ""}</div>
@@ -797,10 +860,10 @@ async function showForecast(id, productId, storeId) {
     ${f.backtest ? `<section class="block"><div class="card-head"><h3>Как модель справилась на проверке</h3>${legend([K.fact, "продажи"], [K.fc, "прогноз модели"])}
         <span class="sub wide">Последние недели, которых модель не видела при обучении. Ошибка WAPE ${fmt(f.backtest.wape, 1)} %, в среднем ${fmt(f.backtest.mae, 1)} шт в день. Дни без товара не учитываются</span></div>
       <div class="chart sm" id="ch-bt"></div></section>` : ""}
-    <section class="block"><div class="card-head"><h3>По товарам и магазинам</h3><span class="sub">нажмите строку, чтобы увидеть отдельный товар</span>
+    <section class="block"><div class="card-head"><h3>${oneStore() ? "По товарам" : "По товарам и магазинам"}</h3><span class="sub">нажмите строку, чтобы увидеть отдельный товар</span>
       <div class="chips">${chip("f-sort", "Сортировка", optList([["sku", "По коду"], ["qty", "По объёму"], ["up", "Сначала рост"], ["down", "Сначала спад"]], state.fcSort || "sku")).replace("<select", '<select style="background-color:var(--surface-3)"')}</div></div>
-    <div class="table-wrap"><table><thead><tr><th>Товар</th><th>Магазин</th><th>Было и будет</th><th class="num">К прошлому</th><th class="num">Прогноз, шт</th><th class="num">С вероятностью 95 %</th></tr></thead><tbody>
-    ${sorted.map((s) => `<tr class="clickable ${sel && s === sel ? "sel" : ""}" data-p="${s.product_id}" data-s="${s.store_id}"><td><b>${esc(s.product)}</b><div class="small muted">${esc(s.sku)}</div></td><td>${storeLabel(s.store_id, s.store)}</td>
+    <div class="table-wrap"><table><thead><tr><th>Товар</th>${oneStore() ? "" : "<th>Магазин</th>"}<th>Было и будет</th><th class="num">К прошлому</th><th class="num">Прогноз, шт</th><th class="num" title="Границы суммы за весь срок прогноза">Вероятные границы, шт</th></tr></thead><tbody>
+    ${sorted.map((s) => `<tr class="clickable ${sel && s === sel ? "sel" : ""}" data-p="${s.product_id}" data-s="${s.store_id}"><td><b>${esc(s.product)}</b><div class="small muted">${esc(s.sku)}</div></td>${oneStore() ? "" : `<td>${storeLabel(s.store_id, s.store)}</td>`}
       <td>${rowSpark(s.history, s.daily)}</td><td class="num">${deltaTag(s.change_pct)}</td>
       <td class="num"><b>${fmt(s.total_pred)}</b></td><td class="num muted">${fmt(s.total_lower_95)} – ${fmt(s.total_upper_95)}</td></tr>`).join("")}
     </tbody></table></div></section>`;
@@ -828,6 +891,7 @@ VIEWS.purchases = async () => {
   $("#content").innerHTML = `
     ${pageHead("Что заказать", "Список собран по последнему прогнозу: сколько не хватает до следующей поставки",
       `<div class="chips">${filters}${chip("r-status", "Статус", optList([["", "Любой статус"], ["new", "Новые"], ["approved", "Утверждённые"], ["rejected", "Отклонённые"], ["sent", "Переданные"]]))}</div>`)}
+    <div class="callout hidden" id="r-nostock">${ic("info")}<div><b>Остатков на складе в этих данных нет.</b> Заказ посчитан так, будто склад пуст. Если товар уже есть, уменьшите количество в строке или загрузите продажи с колонкой stock_left в разделе «Данные».</div></div>
     <div class="bento" id="r-top"></div>
     <section class="block"><div class="card-head"><h3>Позиции</h3><span class="sub" id="r-head"></span>${exportBtns('data-rexp="1"', ["xlsx", "pdf"])}</div><div class="table-wrap" style="max-height:760px" id="r-table"></div></section>
     <details class="card"><summary>${ic("info")}Как рассчитан заказ</summary><div class="muted">Заказ = спрос за период покрытия + страховой запас − текущий остаток, с округлением до упаковки. Страховой запас зависит от уровня сервиса и ошибки прогноза за срок поставки. Для скоропортящихся товаров период покрытия ограничен сроком годности.</div>
@@ -838,7 +902,8 @@ VIEWS.purchases = async () => {
   const load = async () => {
     const q = typeParams("r", new URLSearchParams()); q.delete("category_id");
     if ($("#r-status").value) q.set("status", $("#r-status").value);
-    const r = await api(`/recommendations?${q}`);
+    const r = await api(`/recommendations?${q}`), known = r.stock_known !== false;
+    $("#r-nostock").classList.toggle("hidden", known || !r.items.length);
     const cat = $("#r-cat").value ? $("#r-cat").selectedOptions[0].textContent : null;
     current = cat ? r.items.filter((x) => x.category === cat) : r.items; state.recReq = r.request_id;
     const of = (s) => current.filter((x) => x.status === s), units = (l) => l.reduce((a, x) => a + (x.final_qty || 0), 0);
@@ -852,10 +917,10 @@ VIEWS.purchases = async () => {
       <section class="block ink s4 col"><h3>Весь заказ</h3><div class="num-big" style="margin:14px 0 6px">${fmt(units(current.filter((x) => x.status !== "rejected")))} шт</div><div class="small muted" style="margin-top:auto">на ${money(cost)} по розничным ценам, без отклонённых позиций</div></section>`;
     $("#r-head").textContent = r.request_id ? `прогноз №${r.request_id}, показано ${current.length}` : "";
     if (!current.length) $("#r-table").innerHTML = empty(r.request_id ? "Под выбранные фильтры ничего нет" : "Рекомендаций нет: сначала постройте прогноз", "cart");
-    else $("#r-table").innerHTML = `<table><thead><tr><th>Товар</th><th>Магазин</th><th>Остаток к спросу</th><th>Заказать до</th><th class="num">К заказу, шт</th><th>Статус</th>${canEdit ? "<th></th>" : ""}</tr></thead><tbody>
-      ${current.map((x) => { const need = x.forecast_demand + x.safety_stock, share = need > 0 ? Math.min(100, x.current_stock / need * 100) : 100, open = canEdit && x.status !== "sent"; return `<tr data-id="${x.id}"><td><a href="#product/${x.product_id}?store=${x.store_id}" style="color:inherit;text-decoration:none"><b>${esc(x.product)}</b></a><div class="small muted">${esc(x.sku)}</div></td>
-        <td>${storeLabel(x.store_id, x.store)}<div class="small muted">${esc(storeById(x.store_id)?.store_type_name?.toLowerCase() || "")}</div></td>
-        <td title="Страховой запас ${fmt(x.safety_stock)} шт"><div class="stock ${x.current_stock <= x.reorder_point ? "low" : ""}"><i style="width:${share.toFixed(0)}%"></i></div><span class="small muted nowrap">есть ${fmt(x.current_stock)}, нужно ${fmt(need)} на ${x.coverage_days} дн.</span></td>
+    else $("#r-table").innerHTML = `<table><thead><tr><th>Товар</th>${oneStore() ? "" : "<th>Магазин</th>"}<th>${known ? "Остаток к спросу" : "Нужно по прогнозу"}</th><th>Заказать до</th><th class="num">К заказу, шт</th><th>Статус</th>${canEdit ? "<th></th>" : ""}</tr></thead><tbody>
+      ${current.map((x) => { const need = Math.ceil(x.forecast_demand + x.safety_stock), share = need > 0 ? Math.min(100, x.current_stock / need * 100) : 100, open = canEdit && x.status !== "sent"; return `<tr data-id="${x.id}"><td><a href="#product/${x.product_id}?store=${x.store_id}" style="color:inherit;text-decoration:none"><b>${esc(x.product)}</b></a><div class="small muted">${esc(x.sku)}</div></td>
+        ${oneStore() ? "" : `<td>${storeLabel(x.store_id, x.store)}<div class="small muted">${esc(storeById(x.store_id)?.store_type_name?.toLowerCase() || "")}</div></td>`}
+        <td title="Страховой запас ${fmt(x.safety_stock)} шт">${known ? `<div class="stock ${x.current_stock <= x.reorder_point ? "low" : ""}"><i style="width:${share.toFixed(0)}%"></i></div><span class="small muted nowrap">есть ${fmt(x.current_stock)}, нужно ${fmt(need)} на ${x.coverage_days} дн.</span>` : `<span class="nowrap">${fmt(need)} шт на ${x.coverage_days} дн.</span><div class="small muted nowrap">из них запас ${fmt(x.safety_stock)}</div>`}</td>
         <td class="nowrap">${fday(x.order_date)}</td>
         <td class="num">${open ? `<input class="qty-input" type="number" min="0" value="${x.final_qty}" aria-label="К заказу">` : `<b>${fmt(x.final_qty)}</b>`}</td><td>${pill(x.status)}</td>
         ${canEdit ? `<td class="nowrap" style="text-align:right">${open ? `<button class="btn sm sq ok-btn" data-act="approved" title="Утвердить">${ic("check")}</button> <button class="btn sm sq danger" data-act="rejected" title="Отклонить">${ic("x")}</button>` : ""}</td>` : ""}</tr>`; }).join("")}</tbody></table>`;
@@ -891,7 +956,7 @@ VIEWS.purchases = async () => {
 VIEWS.data = async () => {
   await lookups();
   $("#content").innerHTML = `
-    ${pageHead("Данные", "Загрузка продаж и справочников, внешние факторы и проверка качества")}
+    ${pageHead("Данные", `Загрузка продаж и справочников, внешние факторы и проверка качества. Файлы попадут в направление «${esc(sectorNow().name)}»`)}
     <div class="bento">
       <section class="block lav s7"><div class="card-head"><h3>Загрузить файл</h3><span class="sub">CSV или XLSX, до 50 МБ</span></div>
         <label class="dropzone" id="d-drop">${ic("upload")}<b id="d-fname">Перетащите файл сюда</b><div>или нажмите, чтобы выбрать</div><input type="file" id="d-file" accept=".csv,.xlsx,.xls"></label>
@@ -934,7 +999,7 @@ VIEWS.data = async () => {
     const f = file.files[0]; if (!f) return toast("Выберите файл");
     const fd = new FormData(); fd.append("file", f); if ($("#d-type").value) fd.append("data_type", $("#d-type").value);
     $("#d-upload").disabled = true;
-    try { const r = await api("/data/import", { method: "POST", form: fd }); $("#d-result").classList.remove("hidden"); $("#d-result").textContent = JSON.stringify(r, null, 2); state.cache = {}; toast("Файл загружен"); await loadAll(); }
+    try { const r = await api("/data/import", { method: "POST", form: fd }); $("#d-result").classList.remove("hidden"); $("#d-result").textContent = JSON.stringify(r, null, 2); state.cache = {}; toast("Файл загружен"); await Promise.all([lookups(), loadSectors()]); await loadAll(); }
     catch (e) { toast(e.message, 6000); }
     $("#d-upload").disabled = false;
   };
@@ -948,10 +1013,10 @@ VIEWS.models = async () => {
   const days = { mon: "понедельник", tue: "вторник", wed: "среда", thu: "четверг", fri: "пятница", sat: "суббота", sun: "воскресенье" };
   const FEAT = { calendar: "календарь", holidays: "праздники", promo: "промоакции", price: "цена", weather: "погода" };
   $("#content").innerHTML = `
-    ${pageHead("Модели ИИ", "Прогноз строит активная модель. Меньше ошибка – лучше модель")}
-    <div class="grid g3" id="m-top"></div>
+    ${pageHead("Модели ИИ", `Направление «${esc(sectorNow().name)}». Чем меньше ошибка, тем лучше модель`)}
+    <div class="kpis" id="m-top"></div>
     <div class="bento">
-      <section class="block s7"><div class="card-head"><h3>Ошибки последних версий</h3>${seg("m-metric", [["pct", "MAPE и WAPE, %"], ["abs", "MAE и RMSE, шт"]], "pct")}</div><div class="chart" id="ch-cmp" style="height:380px"></div></section>
+      <section class="block s7"><div class="card-head"><h3>Ошибки последних версий</h3>${seg("m-metric", [["pct", "На неделю вперёд, %"], ["abs", "MAE и RMSE, шт"]], "pct")}</div><div class="chart" id="ch-cmp" style="height:380px"></div></section>
       <section class="block lav s5"><div class="card-head"><h3>Обучить модель</h3></div>
         <div class="row"><label>Алгоритм<select id="m-algo">${Object.entries(algos).map(([k, v]) => `<option value="${k}">${v.name}</option>`).join("")}</select></label>
           <button class="btn primary" id="m-train">${ic("play")}Обучить</button></div>
@@ -971,41 +1036,41 @@ VIEWS.models = async () => {
           <label>День недели<select id="sc-day">${Object.entries(days).map(([k, v]) => `<option value="${k}" ${k === sched.day_of_week ? "selected" : ""}>${v}</option>`).join("")}</select></label>
           <label>Час (UTC)<input id="sc-h" type="number" min="0" max="23" value="${sched.hour}"></label></div>
         <div class="checks">${Object.entries(algos).map(([k, v]) => `<label class="check"><input type="checkbox" class="sc-algo" value="${k}" ${sched.algorithms.includes(k) ? "checked" : ""}> ${v.name}</label>`).join("")}</div>
-        <p class="small muted">Следующий запуск: ${esc(sched.status?.next_runs?.weekly_retrain || "планировщик выключен")}. Новая версия активируется, если её WAPE меньше текущей.</p>
+        <p class="small muted">Следующий запуск: ${esc(sched.status?.next_runs?.weekly_retrain || "планировщик выключен")}. Обучаются все направления. Новая версия активируется, если её ошибка на неделю вперёд меньше текущей.</p>
         <button class="btn" id="sc-save">${ic("check")}Сохранить расписание</button></div>
     </div>`;
   const setHp = () => { $("#m-hp").value = JSON.stringify(algos[$("#m-algo").value].defaults, null, 1); };
   $("#m-algo").onchange = setHp; setHp();
   const loadJobs = async () => {
     const jobs = await api("/models/jobs");
-    $("#m-jobs").innerHTML = jobs.length ? `<table><tbody>${jobs.map((j) => `<tr><td><b>${esc({ lightgbm: "LightGBM", prophet: "Prophet", lstm: "LSTM" }[j.algorithm] || j.algorithm)}</b> <span class="muted">№${j.id}</span><div class="small muted">${fdt(j.created_at)}, ${esc({ manual: "вручную", schedule: "по расписанию", api: "через API" }[j.trigger] || j.trigger)}</div></td><td>${pill(j.status)}</td><td class="small">${esc(j.message || "")}</td></tr>`).join("")}</tbody></table>` : empty("Задач пока не было", "clock");
+    $("#m-jobs").innerHTML = jobs.length ? `<table><tbody>${jobs.map((j) => `<tr><td><b>${esc(algos[j.algorithm]?.name || j.algorithm)}</b> <span class="muted">№${j.id}</span><div class="small muted">${fdt(j.created_at)}, ${esc({ manual: "вручную", schedule: "по расписанию", api: "через API" }[j.trigger] || j.trigger)}</div></td><td>${pill(j.status)}</td><td class="small">${esc(j.message || "")}</td></tr>`).join("")}</tbody></table>` : empty("Задач пока не было", "clock");
     return jobs.some((j) => j.status === "running" || j.status === "queued");
   };
   let L = [];
   const drawCmp = (mode) => {
-    const keys = mode === "abs" ? ["mae", "rmse"] : ["mape", "wape"];
+    const keys = mode === "abs" ? [["mae", "MAE"], ["rmse", "RMSE"]] : [["wape_7d", "по каждому товару"], ["wape_total", "по всему спросу"]];
     const P = pal();
     chart($("#ch-cmp"), {
       tooltip: { trigger: "axis", axisPointer: { type: "shadow" }, valueFormatter: (v) => fmt(v, 2) + (mode === "abs" ? "" : " %") },
       legend: { top: 0 }, grid: { left: 8, right: 16, top: 36, bottom: 8, containLabel: true },
       xAxis: { type: "category", data: L.map((m) => m.name.replace(/ v\d+$/, "")) }, yAxis: { type: "value" },
-      series: keys.map((k, i) => ({ name: k.toUpperCase(), type: "bar", barMaxWidth: 34, barGap: "12%", itemStyle: { color: P[i === 0 ? 0 : 2], borderRadius: 9 },
+      series: keys.map(([k, name], i) => ({ name, type: "bar", barMaxWidth: 34, barGap: "12%", itemStyle: { color: P[i === 0 ? 0 : 2], borderRadius: 9 },
         label: { show: true, position: "top", color: ink().text2, formatter: (p) => fmt(p.value, 1) }, data: L.map((m) => m[k]) })),
     });
   };
   const loadReg = async () => {
     const list = await api("/models");
-    const best = Math.min(...list.map((m) => m.wape ?? Infinity));
-    $("#m-reg").innerHTML = `<table><thead><tr><th>Модель</th><th class="num">MAPE*, %</th><th class="num">WAPE, %</th><th class="num">WAPE за неделю, %</th><th class="num">RMSE</th><th class="num">MAE</th><th>Набор данных</th><th>Создана</th><th></th></tr></thead><tbody>
+    const best = Math.min(...list.map((m) => m.error ?? Infinity));
+    $("#m-reg").innerHTML = `<table><thead><tr><th>Модель</th><th class="num" title="WAPE недельных сумм, прогноз обновляется каждую неделю">На неделю вперёд, %</th><th class="num" title="То же для суммы всех товаров">По всему спросу, %</th><th class="num" title="WAPE недельных сумм, прогноз построен один раз на 4 недели">На 4 недели, %</th><th class="num">WAPE по дням, %</th><th class="num">MAPE*, %</th><th class="num">RMSE</th><th class="num">MAE</th><th>Создана</th><th></th></tr></thead><tbody>
       ${list.map((m) => `<tr class="clickable" data-id="${m.id}"><td><b>${esc(m.name)}</b> ${m.is_active ? pill("ok", "активная") : ""}</td>
-        <td class="num">${fmt(m.mape, 2)}</td><td class="num">${m.wape === best ? `<b class="ok">${fmt(m.wape, 2)}</b>` : fmt(m.wape, 2)}</td><td class="num">${fmt(m.wape_week, 2)}</td><td class="num">${fmt(m.rmse, 2)}</td><td class="num">${fmt(m.mae, 2)}</td>
-        <td class="small muted">${esc(m.dataset_ref || "")}</td><td class="small">${fdt(m.created_at)}</td><td>${m.is_active ? "" : `<button class="btn sm" data-act="${m.id}">Активировать</button>`}</td></tr>`).join("")}</tbody></table>`;
+        <td class="num">${m.error === best ? `<b class="ok">${fmt(m.wape_7d, 1)}</b>` : fmt(m.wape_7d, 1)}</td><td class="num">${fmt(m.wape_total, 1)}</td><td class="num">${fmt(m.wape_week, 1)}</td><td class="num">${fmt(m.wape, 1)}</td><td class="num">${fmt(m.mape, 1)}</td><td class="num">${fmt(m.rmse, 1)}</td><td class="num">${fmt(m.mae, 1)}</td>
+        <td class="small">${fdt(m.created_at)}</td><td>${m.is_active ? "" : `<button class="btn sm" data-act="${m.id}">Активировать</button>`}</td></tr>`).join("")}</tbody></table>`;
     $$("#m-reg button[data-act]").forEach((b) => b.onclick = async (e) => { e.stopPropagation(); await api(`/models/${b.dataset.act}/activate`, { method: "PATCH" }); toast("Модель активирована"); loadReg(); loadModelInfo(); });
     $$("#m-reg tr[data-id]").forEach((tr) => tr.onclick = () => showModel(+tr.dataset.id));
     const latest = {}; list.forEach((m) => { if (!latest[m.algorithm]) latest[m.algorithm] = m; });
     L = Object.values(latest);
     const active = list.find((m) => m.is_active), tops = active ? [active, ...L.filter((m) => m.algorithm !== active.algorithm)] : L;
-    $("#m-top").innerHTML = tops.slice(0, 3).map((m) => kpiTile({ label: `${esc(m.name)}${m.is_active ? " · активная" : ""}`, value: `${fmt(m.wape_week ?? m.wape, 1)} %`, tone: m.is_active ? "lime" : "", note: `ошибка за неделю · по дням ${fmt(m.wape, 1)} % · в среднем ${fmt(m.mae, 1)} шт` })).join("");
+    $("#m-top").innerHTML = tops.slice(0, 4).map((m) => kpiTile({ label: `${esc(m.name)}${m.is_active ? " · активная" : ""}`, value: `${fmt(m.error, 1)} %`, tone: m.is_active ? "lime" : "", note: `ошибка на неделю вперёд по каждому товару${m.wape_total === null ? "" : `, по всему спросу ${fmt(m.wape_total, 1)} %`}` })).join("");
     drawCmp(segVal("m-metric") || "pct");
   };
   bindSeg("m-metric", drawCmp);
@@ -1018,11 +1083,11 @@ VIEWS.models = async () => {
     const tile = (label, v) => `<div class="card kpi"><div class="l small muted">${label}</div><div class="v">${v}</div></div>`;
     d.innerHTML = `<div class="card-head"><h3>${esc(m.name)}</h3>${m.is_active ? pill("ok", "активная") : ""}<button class="icon-btn" id="m-close" title="Закрыть">${ic("x")}</button>
         <span class="sub wide">Обучение ${fmt(m.train_seconds, 1)} с · данные до ${fdate(m.trained_until)} · ${esc(m.dataset_ref)}</span></div>
-      <div class="kpis">${tile("MAPE*, %", fmt(m.mape, 1), "target", "c3")}${tile("WAPE, %", fmt(m.wape, 1), "layers", "")}${tile("WAPE за неделю, %", fmt(m.wape_week, 1), "calendar", "c5")}${tile("MAE, ед.", fmt(m.mae, 2), "trend", "c5")}${tile("RMSE, ед.", fmt(m.rmse, 2), "trend", "c2")}</div>
-      ${m.baseline ? `<div class="small muted" style="margin-top:10px">Для сравнения, наивный прогноз (среднее по дню недели за 4 недели): MAPE ${fmt(m.baseline.mape, 1)} %, WAPE ${fmt(m.baseline.wape, 1)} %, за неделю ${fmt(m.baseline.wape_week, 1)} %, MAE ${fmt(m.baseline.mae, 2)}</div>` : ""}
-      ${m.by_store_type ? `<div class="card-head" style="margin-top:16px"><h3>По типам магазинов</h3><span class="sub">MAPE по рядам с регулярным спросом (${m.regular_series}); для редкого спроса (${m.rare_series}) ориентируйтесь на MAE</span></div>
+      <div class="kpis">${tile("На неделю вперёд, %", fmt(m.wape_7d, 1))}${tile("По всему спросу, %", fmt(m.wape_total, 1))}${tile("На 4 недели вперёд, %", fmt(m.wape_week, 1))}${tile("WAPE по дням, %", fmt(m.wape, 1))}${tile("MAPE*, %", fmt(m.mape, 1))}${tile("MAE, шт", fmt(m.mae, 1))}${tile("RMSE, шт", fmt(m.rmse, 1))}</div>
+      ${m.baseline ? `<div class="small muted" style="margin-top:10px">Для сравнения, простой расчёт (среднее по дню недели за 4 недели): на неделю вперёд ${fmt(m.baseline.wape_7d, 1)} %, по всему спросу ${fmt(m.baseline.wape_total, 1)} %, на 4 недели ${fmt(m.baseline.wape_week, 1)} %, по дням ${fmt(m.baseline.wape, 1)} %, MAPE ${fmt(m.baseline.mape, 1)} %, MAE ${fmt(m.baseline.mae, 1)} шт</div>` : ""}
+      ${m.by_store_type && Object.keys(m.by_store_type).length > 1 ? `<div class="card-head" style="margin-top:16px"><h3>По типам магазинов</h3><span class="sub">MAPE по рядам с регулярным спросом (${m.regular_series}); для редкого спроса (${m.rare_series}) ориентируйтесь на MAE</span></div>
         <div class="kpis">${Object.entries(m.by_store_type).map(([t, v]) => `<div class="card kpi"><div>${typeTag(t, storeTypes.find((x) => x.code === t)?.name || t)}</div>
-          <div class="v">${fmt(v.wape, 1)} %</div><div class="d"><span>WAPE · за неделю ${fmt(v.wape_week, 1)} % · MAPE ${fmt(v.mape, 1)} % · MAE ${fmt(v.mae, 1)} · RMSE ${fmt(v.rmse, 1)}</span></div></div>`).join("")}</div>` : ""}
+          <div class="v">${fmt(v.wape_7d ?? v.wape_week, 1)} %</div><div class="d"><span>на неделю вперёд · по дням ${fmt(v.wape, 1)} % · MAPE ${fmt(v.mape, 1)} % · MAE ${fmt(v.mae, 1)} · RMSE ${fmt(v.rmse, 1)}</span></div></div>`).join("")}</div>` : ""}
       <div class="grid g2" style="margin-top:16px"><div><div class="card-head"><h3>Метрики по рядам</h3></div><div class="table-wrap" style="max-height:320px"><table><thead><tr><th>Товар</th><th>Магазин</th><th class="num">MAPE</th><th class="num">MAE</th><th>Спрос</th></tr></thead><tbody>
       ${(m.per_series || []).map((r) => `<tr><td>${esc(pn[r.product_id]?.name)} <span class="muted small">${esc(pn[r.product_id]?.sku)}</span></td><td>${esc(sn[r.store_id])}</td><td class="num ${r.mape > 15 && r.regular !== false ? "warn" : ""}">${r.regular === false ? '<span class="muted">' + fmt(r.mape, 1) + "</span>" : fmt(r.mape, 1)}</td><td class="num">${fmt(r.mae, 1)}</td><td class="small">${r.regular === false ? "редкий (MAE)" : "регулярный"}</td></tr>`).join("")}</tbody></table></div></div>
       <div>${m.feature_importance ? `<div class="card-head"><h3>Важность признаков, %</h3></div><div class="chart sm" id="ch-fi"></div>` : `<div class="card-head"><h3>Гиперпараметры</h3></div>`}
@@ -1056,10 +1121,10 @@ VIEWS.models = async () => {
 
 VIEWS.reports = async () => {
   const filters = await typeFilters("s");
-  const FILES = [["sales", "Продажи за период", "с выбранными фильтрами"], ["kpi", "Ключевые показатели", "за последние 90 дней"], ["recommendations", "Что заказать", "по последнему прогнозу"], ["assortment", "Ассортимент ABC/XYZ", "за год"], ["models", "Сравнение моделей", "ошибки всех версий"]];
+  const FILES = [["sales", "Продажи за период", "с выбранными фильтрами"], ["kpi", "Ключевые показатели", "за последние 90 дней"], ["recommendations", "Что заказать", "по последнему прогнозу"], ["assortment", "Ассортимент ABC/XYZ", historyDays() && historyDays() < 360 ? "за всё время" : "за год"], ["models", "Сравнение моделей", "ошибки всех версий"]];
   $("#content").innerHTML = `
-    ${pageHead("Отчёты", "Продажи в разрезе категорий, магазинов и товаров", `<div class="chips">
-      ${chip("s-group", "Группировка", optList([["category", "По категориям"], ["store_type", "По типам магазинов"], ["store", "По магазинам"], ["product", "По товарам"]]))}
+    ${pageHead("Отчёты", oneStore() ? "Продажи в разрезе категорий и товаров" : "Продажи в разрезе категорий, магазинов и товаров", `<div class="chips">
+      ${chip("s-group", "Группировка", optList([["category", "По категориям"], ...(state.cache.storeTypes.length > 1 ? [["store_type", "По типам магазинов"]] : []), ...(oneStore() ? [] : [["store", "По магазинам"]]), ["product", "По товарам"]]))}
       ${chip("s-period", "Шаг", optList([["W", "Недели"], ["M", "Месяцы"], ["Q", "Кварталы"], ["Y", "Годы"]], "M"))}${filters}</div>`)}
     <div class="bento">
       <section class="block s8 col"><div class="card-head"><h3>Выручка, ${cur()}</h3><div class="row mid" style="gap:8px"><input type="date" id="s-from" aria-label="С даты" style="width:155px"><span class="muted">–</span><input type="date" id="s-to" aria-label="По дату" style="width:155px"></div></div><div class="chart fill" id="ch-sum" style="min-height:400px"></div></section>

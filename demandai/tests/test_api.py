@@ -1,7 +1,6 @@
 import math
 import time
 
-import numpy as np
 import pytest
 
 API = "/api/v1"
@@ -215,4 +214,4 @@ def test_static_assets_versioned_and_not_cached(client):
     assert js.headers["content-type"].startswith("text/javascript") and js.headers["cache-control"] == "no-cache"
     css = client.get("/static/style.css")
     assert css.headers["content-type"].startswith("text/css")
-    assert client.get("/api/v1/health").json()["version"] == "5.0"
+    assert client.get("/api/v1/health").json()["version"] == "6.0"

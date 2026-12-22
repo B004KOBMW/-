@@ -15,10 +15,12 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import SessionLocal
 from ..models import MLModel, Store, TrainingJob
+from ..sectors import current_sector, sector_name, use_sector
 from ..services.audit import audit, notify
 from ..services.settings_store import get_setting
 from .base import Forecaster, metrics, seasonal_naive, weekly_wape
 from .dataset import load_series
+from .ensemble import EnsembleForecaster
 from .lgbm import LightGBMForecaster
 from .lstm import LSTMForecaster
 from .prophet_model import ProphetForecaster
@@ -26,6 +28,7 @@ from .prophet_model import ProphetForecaster
 log = logging.getLogger("demandai")
 
 ALGORITHMS: dict[str, type[Forecaster]] = {
+    "ensemble": EnsembleForecaster,
     "lightgbm": LightGBMForecaster,
     "prophet": ProphetForecaster,
     "lstm": LSTMForecaster,
@@ -38,6 +41,17 @@ def make_forecaster(algorithm: str, params: dict | None, features: dict | None) 
     if algo not in ALGORITHMS:
         raise ValueError(f"Неизвестный алгоритм: {algorithm}. Доступны: {', '.join(ALGORITHMS)}")
     return ALGORITHMS[algo](params, features)
+
+
+def weekly_forecast(model: Forecaster, data, end: int, days: int) -> np.ndarray:
+    """Прогноз на 7 дней вперёд, который обновляется каждую неделю, как в обычной работе.
+
+    Модель не переобучается: каждую неделю она лишь видит продажи прошедших дней."""
+    return np.concatenate([model.predict(data, end + d, min(7, days - d)) for d in range(0, days, 7)], axis=1)
+
+
+def _round(d: dict) -> dict:
+    return {k: (round(float(v), 2) if v is not None else None) for k, v in d.items()}
 
 
 def train_model(db: Session, algorithm: str, params: dict | None = None, test_days: int = 28,
@@ -56,6 +70,7 @@ def train_model(db: Session, algorithm: str, params: dict | None = None, test_da
     t0 = time.time()
     model.fit(data, end)
     pred = model.predict(data, end, test_days)
+    pred7 = weekly_forecast(model, data, end, test_days)
     actual = data.Y[:, end:]
     # дни дефицита (остаток 0) исключаются из оценки: фактический спрос в эти дни неизвестен
     mask = data.censored[:, end:]
@@ -69,12 +84,21 @@ def train_model(db: Session, algorithm: str, params: dict | None = None, test_da
     base = metrics(actual, naive, mask)
     base["mape"] = metrics(actual[regular], naive[regular], mask[regular])["mape"] if regular.any() else None
     base["wape_week"] = weekly_wape(actual, naive, mask)
-    baseline = {k: (round(v, 2) if v is not None else None) for k, v in base.items()}
+    naive7 = np.concatenate([np.clip(seasonal_naive(data.Y[:, :end + d], 7), 0, None)
+                             for d in range(0, test_days, 7)], axis=1)[:, :test_days]
+    base["wape_7d"] = weekly_wape(actual, naive7, mask)
+    # те же ошибки по сумме всех товаров: отклонения отдельных товаров частично гасят друг друга
+    known = ~mask
+    base["wape_total"] = weekly_wape(np.where(known, actual, 0).sum(0, keepdims=True),
+                                     np.where(known, naive7, 0).sum(0, keepdims=True))
+    total = weekly_wape(np.where(known, actual, 0).sum(0, keepdims=True),
+                        np.where(known, pred7, 0).sum(0, keepdims=True))
+    baseline = _round(base)
     model.calibrate(data, actual, pred, mask)
     per_series = [{"product_id": k[0], "store_id": k[1], "regular": bool(regular[i]),
                    **metrics(actual[i], pred[i], mask[i])} for i, k in enumerate(data.keys)]
     backtest = {"start": data.dates[end].date().isoformat(), "keys": data.keys,
-                "actual": actual.round(3).tolist(), "pred": pred.round(3).tolist(),
+                "actual": actual.round(3).tolist(), "pred": pred.round(3).tolist(), "pred7": pred7.round(3).tolist(),
                 "mask": mask.tolist()}
     # разбивка метрик по типам магазинов (продукты / техника / одежда)
     stype = {s.id: s.store_type for s in db.scalars(select(Store))}
@@ -86,7 +110,8 @@ def train_model(db: Session, algorithm: str, params: dict | None = None, test_da
         rs = sel & regular
         mt["mape"] = metrics(actual[rs], pred[rs], mask[rs])["mape"] if rs.any() else None
         mt["wape_week"] = weekly_wape(actual[sel], pred[sel], mask[sel])
-        by_type[str(t)] = {k: (round(v, 2) if v is not None else None) for k, v in mt.items()}
+        mt["wape_7d"] = weekly_wape(actual[sel], pred7[sel], mask[sel])
+        by_type[str(t)] = _round(mt)
     if model.refit_on_full:
         model.fit(data, T)
     train_sec = time.time() - t0
@@ -94,7 +119,7 @@ def train_model(db: Session, algorithm: str, params: dict | None = None, test_da
     last = db.scalar(select(func.count()).select_from(MLModel).where(MLModel.algorithm == model.algorithm))
     version = f"1.{(last or 0) + 1}"
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    path = settings.artifact_dir / f"{model.algorithm.lower()}_v{version}_{stamp}.pkl"
+    path = settings.artifact_dir / f"{current_sector()}_{algorithm.lower()}_v{version}_{stamp}.pkl"
     extra = {"per_series": per_series, "backtest": backtest, "by_store_type": by_type, "baseline": baseline,
              "regular_series": int(regular.sum()),
              "rare_series": int((~regular).sum()), "train_seconds": round(train_sec, 1),
@@ -104,19 +129,29 @@ def train_model(db: Session, algorithm: str, params: dict | None = None, test_da
     with open(path, "wb") as fh:
         pickle.dump({"model": model, "extra": extra}, fh)
 
-    week = weekly_wape(actual, pred, mask)
+    week, week7 = weekly_wape(actual, pred, mask), weekly_wape(actual, pred7, mask)
     rec = MLModel(name=f"{model.algorithm} v{version}", algorithm=model.algorithm, version=version,
                   hyperparams=model.params, features=features, mape=round(m["mape"], 3),
                   rmse=round(m["rmse"], 3), mae=round(m["mae"], 3), wape=round(m["wape"], 3),
                   wape_week=round(week, 3) if week is not None else None,
+                  wape_7d=round(week7, 3) if week7 is not None else None,
+                  wape_total=round(total, 3) if total is not None else None,
                   dataset_ref=data.dataset_ref, artifact_uri=path.name)
     db.add(rec)
     db.commit()
-    # сравнение по WAPE: MAPE завышает ошибку в днях с 1–2 продажами и выгодна моделям, занижающим спрос
     active = db.scalar(select(MLModel).where(MLModel.is_active))
-    if active is None or (activate_if_better and (active.wape or 1e9) > rec.wape):
+    if active is None or (activate_if_better and is_better(rec, active)):
         activate_model(db, rec.id)
     return rec
+
+
+def is_better(new: MLModel, old: MLModel) -> bool:
+    """Сравнение по ошибке на неделю вперёд; у моделей до версии 6.0 её нет, тогда – по дневной WAPE.
+
+    MAPE не подходит: она завышает ошибку в днях с 1–2 продажами и выгодна моделям, занижающим спрос."""
+    if new.wape_7d is not None and old.wape_7d is not None:
+        return new.wape_7d < old.wape_7d
+    return (new.wape or 1e9) < (old.wape or 1e9)
 
 
 def regular_series(data, end: int, min_mean: float = 5.0, max_zero_share: float = 0.3) -> np.ndarray:
@@ -157,8 +192,13 @@ def load_artifact(rec: MLModel) -> dict:
     return _cache[rec.artifact_uri]
 
 
-def run_training_job(job_id: int, activate_if_better: bool = False) -> None:
+def run_training_job(job_id: int, activate_if_better: bool = False, sector: str | None = None) -> None:
     """Выполняется в фоновом потоке. Задания выполняются последовательно."""
+    with use_sector(sector or current_sector()):
+        _run_training_job(job_id, activate_if_better)
+
+
+def _run_training_job(job_id: int, activate_if_better: bool) -> None:
     db = SessionLocal()
     try:
         job = db.get(TrainingJob, job_id)
@@ -169,13 +209,16 @@ def run_training_job(job_id: int, activate_if_better: bool = False) -> None:
                 rec = train_model(db, job.algorithm, job.hyperparams or {},
                                   activate_if_better=activate_if_better)
                 job.status, job.model_id = "done", rec.id
-                job.message = f"WAPE {rec.wape:.2f}%, MAPE {rec.mape:.2f}%, RMSE {rec.rmse:.2f}, MAE {rec.mae:.2f}"
-                notify(db, f"Обучение {rec.name} завершено: {job.message}", role_code="analyst")
-                audit(db, None, "model.trained", f"{rec.name}: {job.message}")
+                num = lambda v: f"{v:.1f}".replace(".", ",")
+                job.message = (f"ошибка на неделю вперёд {num(rec.wape_7d if rec.wape_7d is not None else rec.wape)} %, "
+                               f"по дням {num(rec.wape)} %")
+                notify(db, f"{sector_name()}: обучение {rec.name} завершено, {job.message}", role_code="analyst")
+                audit(db, None, "model.trained", f"{sector_name()}, {rec.name}: {job.message}, "
+                                                 f"MAPE {rec.mape:.2f}%, RMSE {rec.rmse:.2f}, MAE {rec.mae:.2f}")
             except Exception as exc:  # noqa: BLE001
                 log.exception("Ошибка обучения")
                 job.status, job.message = "error", str(exc)
-                notify(db, f"Ошибка обучения {job.algorithm}: {exc}", role_code="analyst")
+                notify(db, f"{sector_name()}: ошибка обучения {job.algorithm}: {exc}", role_code="analyst")
                 audit(db, None, "model.train_failed", str(exc), level="error")
             job.finished_at = datetime.now()
             db.commit()
@@ -192,7 +235,7 @@ def start_training(db: Session, algorithm: str, params: dict | None, trigger: st
     db.add(job)
     db.commit()
     if background:
-        threading.Thread(target=run_training_job, args=(job.id, activate_if_better), daemon=True).start()
+        threading.Thread(target=run_training_job, args=(job.id, activate_if_better, current_sector()), daemon=True).start()
     else:
         run_training_job(job.id, activate_if_better)
         db.refresh(job)
@@ -223,7 +266,7 @@ def backtest_series(rec: MLModel, product_id: int, store_id: int | None) -> dict
     if not idx:
         return None
     a = np.array(bt["actual"])[idx].sum(axis=0)
-    p = np.array(bt["pred"])[idx].sum(axis=0)
+    p = np.array(bt.get("pred7") or bt["pred"])[idx].sum(axis=0)     # как в работе: прогноз на неделю вперёд
     mask = np.array(bt.get("mask", np.zeros((len(keys), len(a)), bool)))[idx].any(axis=0)
     return {"start": bt["start"], "actual": a.round(2).tolist(), "pred": p.round(2).tolist(),
             "stockout": mask.tolist(), **_no_nan(metrics(a, p, mask))}

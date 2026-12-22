@@ -9,7 +9,7 @@ import numpy as np
 from sqlalchemy import delete, insert, select
 from sqlalchemy.orm import Session
 
-from ..ml.base import Z95
+from ..ml.base import RHO_DAYS, Z95, spread
 from ..ml.dataset import load_series
 from ..ml.registry import load_artifact
 from ..models import ForecastRequest, ForecastResult, MLModel, Product, Recommendation
@@ -87,7 +87,7 @@ def build_recommendations(db: Session, req: ForecastRequest, data, P, iv, start:
         coverage = max(min(coverage, H), 1)
         lt_eff = min(lt, H)
         demand_lt = float(P[i, :lt_eff].sum())
-        ss = z * math.sqrt(float((sigma[i, :lt_eff] ** 2).sum()))
+        ss = z * float(spread((sigma[i, :lt_eff] ** 2).sum(), sigma[i, :lt_eff].sum(), RHO_DAYS))
         rop = demand_lt + ss
         stock = float(data.stock[i])
         demand_cov = float(P[i, :coverage].sum())

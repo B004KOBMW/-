@@ -1,14 +1,18 @@
 name: DemandAI · данные и модели
 
-# Kaggle → выборка → база данных → обучение трёх моделей → прогноз на 30 дней → отчёт и готовая сборка
+# Kaggle → выборки → база данных → обучение моделей по каждому направлению → прогноз на 30 дней → отчёт и готовая сборка
 on:
   workflow_dispatch:
     inputs:
       horizon:
         description: "Горизонт прогноза, дней"
         default: "30"
+      online:
+        description: "Пересобрать выборки техники и косметики из исходных файлов (скачивается 1,1 ГБ)"
+        type: boolean
+        default: false
   push:
-    paths: ["demandai/app/**", "demandai/scripts/**", "demandai/sample_data/**", "demandai/requirements.txt", ".github/workflows/demandai-pipeline.yml"]
+    paths: ["demandai/app/**", "demandai/scripts/**", "demandai/sample_data/**", "demandai/requirements*.txt", ".github/workflows/demandai-pipeline.yml"]
 
 permissions:
   contents: read
@@ -23,8 +27,9 @@ defaults:
 
 jobs:
   pipeline:
+    name: База, модели, прогноз
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       PYTHONUTF8: "1"
     steps:
@@ -37,7 +42,7 @@ jobs:
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: pip install -r requirements.txt
 
-      - name: Загрузка датасета с Kaggle
+      - name: Загрузка датасета розничной сети с Kaggle
         env:
           # не обязателен: датасет публичный. Нужен, если Kaggle начнёт требовать вход
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
@@ -85,3 +90,34 @@ jobs:
           name: DemandAI-ready
           path: demandai/
           include-hidden-files: true
+
+  # Выборки интернет-магазинов собираются из больших файлов, поэтому проверяются только при ручном запуске
+  online-samples:
+    name: Выборки техники и косметики
+    if: inputs.online
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: demandai/requirements*.txt
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements-data.txt
+      - name: Сборка из исходных файлов Kaggle
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: python -m scripts.kaggle_dataset --online --raw "$RUNNER_TEMP/raw" --out "$RUNNER_TEMP/samples"
+      - name: Сравнение с выборками в репозитории
+        run: |
+          for s in appliances digital beauty; do
+            zcmp "$RUNNER_TEMP/samples/$s/sales.csv.gz" "sample_data/$s/sales.csv.gz"
+            diff -r --exclude=sales.csv.gz "$RUNNER_TEMP/samples/$s" "sample_data/$s"
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: DemandAI-samples
+          path: ${{ runner.temp }}/samples/

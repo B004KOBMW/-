@@ -33,6 +33,18 @@ STATS_DAYS = 730     # по скольким дням до отложенног�
 STORES = {"ST01": 4, "ST02": 2, "ST03": 2, "ST04": 4}  # сколько магазинов каждого формата взять
 MIN_MEAN = 2.0       # средние продажи ряда, ед. в день
 MIN_COVERAGE = 0.95  # доля дней, за которые есть запись
+# Суммы в источнике – в турецких лирах, приложение работает в тенге. Курс один на все годы (средний за 2019 год,
+# последний год данных), чтобы колебания валюты не выглядели как изменения цен.
+TRY_KZT = 67.5
+
+
+def tenge_meta() -> dict:
+    return {"currency": "₸", "currency_note": f"лиры пересчитаны в тенге по среднему курсу 2019 года, {TRY_KZT}".replace(".", ",")}
+
+
+def to_tenge(lira: pd.Series) -> pd.Series:
+    """Лиры, округлённые до курушей → целые тенге."""
+    return (lira.astype("float64").round(2) * TRY_KZT).round()
 
 
 def _auth() -> dict:
@@ -127,8 +139,8 @@ def build(raw_dir: Path, out_dir: Path, license_name: str | None = None) -> dict
 
     out = pd.DataFrame({"date": sales["date"].dt.strftime("%Y-%m-%d"), "sku": sales["product_id"],
                         "store": sales["store_id"], "quantity": sales["sales"].round(3),
-                        "revenue": sales["revenue"].round(2), "stock_left": sales["stock"].round(3),
-                        "is_promo": sales["is_promo"], "price": sales["price"].round(2)})
+                        "revenue": to_tenge(sales["revenue"]), "stock_left": sales["stock"].round(3),
+                        "is_promo": sales["is_promo"], "price": to_tenge(sales["price"])})
     # mtime=0: одинаковые данные дают одинаковый файл
     (out_dir / "sales.csv.gz").write_bytes(
         gzip.compress(out.to_csv(index=False, lineterminator="\n").encode(), mtime=0))
@@ -139,7 +151,8 @@ def build(raw_dir: Path, out_dir: Path, license_name: str | None = None) -> dict
                   "city": city, "region": city, "store_type": st["storetype_id"]}
                  ).to_csv(out_dir / "stores.csv", index=False, lineterminator="\n")
 
-    price = sales.dropna(subset=["price"]).sort_values("date").groupby("product_id")["price"].last().round(2)
+    price = sales.dropna(subset=["price"]).sort_values("date").groupby("product_id")["price"].last()
+    price = to_tenge(price)
     pr = products[products["product_id"].isin(keys["product_id"])].sort_values("product_id")
     pd.DataFrame({"sku": pr["product_id"], "name": pr["product_id"].map(names.product_name),
                   "category": pr["hierarchy2_id"].map(names.category_name), "unit": "шт",
@@ -147,7 +160,7 @@ def build(raw_dir: Path, out_dir: Path, license_name: str | None = None) -> dict
                  ).to_csv(out_dir / "products.csv", index=False, lineterminator="\n")
 
     meta = {"code": "kaggle", "name": "Retail Sales Data (Kaggle)", "url": DATASET_URL,
-            "license": license_name or "CC0: Public Domain", "currency": "₺", "country": "TR",
+            "license": license_name or "CC0: Public Domain", **tenge_meta(), "country": "TR",
             "synthetic": False, "gaps_unknown": True,
             "note": names.NOTE,
             "source_rows": total, "rows": len(out), "series": len(keys),

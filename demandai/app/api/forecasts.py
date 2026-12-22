@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -10,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
+from ..ml.base import RHO_DAYS, RHO_SERIES, spread
 from ..ml.registry import backtest_series
 from ..models import ForecastRequest, ForecastResult, MLModel, Product, Recommendation, Sale, Store
 from ..security import Principal, require_roles
@@ -84,24 +84,23 @@ def get_forecast(req_id: int, product_id: int | None = None, store_id: int | Non
     if store_id:
         base = base.where(ForecastResult.store_id == store_id)
     rows = db.scalars(base).all()
-    # агрегирование по дате; интервалы суммируются как независимые ошибки (√Σσ²)
+    # агрегирование по дате; границы складываются с учётом того, что ошибки разных товаров частично связаны
     agg: dict = {}
     for r in rows:
-        a = agg.setdefault(r.forecast_date, {"p": 0.0, "l80": 0.0, "u80": 0.0, "l95": 0.0, "u95": 0.0, "act": None})
+        a = agg.setdefault(r.forecast_date, {"p": 0.0, "act": None, **{k: [0.0, 0.0] for k in ("l80", "u80", "l95", "u95")}})
         a["p"] += r.predicted_qty
-        a["u80"] += (r.upper_80 - r.predicted_qty) ** 2
-        a["l80"] += (r.predicted_qty - r.lower_80) ** 2
-        a["u95"] += (r.upper_95 - r.predicted_qty) ** 2
-        a["l95"] += (r.predicted_qty - r.lower_95) ** 2
+        for k, d in (("u80", r.upper_80 - r.predicted_qty), ("l80", r.predicted_qty - r.lower_80),
+                     ("u95", r.upper_95 - r.predicted_qty), ("l95", r.predicted_qty - r.lower_95)):
+            a[k][0] += d ** 2
+            a[k][1] += d
         if r.actual_qty is not None:
             a["act"] = (a["act"] or 0) + r.actual_qty
     dates = sorted(agg)
+    lower = lambda k: [round(max(agg[d]["p"] - spread(*agg[d][k], RHO_SERIES), 0), 2) for d in dates]
+    upper = lambda k: [round(agg[d]["p"] + spread(*agg[d][k], RHO_SERIES), 2) for d in dates]
     chart = {"dates": [d.isoformat() for d in dates],
              "pred": [round(agg[d]["p"], 2) for d in dates],
-             "lower_80": [round(max(agg[d]["p"] - math.sqrt(agg[d]["l80"]), 0), 2) for d in dates],
-             "upper_80": [round(agg[d]["p"] + math.sqrt(agg[d]["u80"]), 2) for d in dates],
-             "lower_95": [round(max(agg[d]["p"] - math.sqrt(agg[d]["l95"]), 0), 2) for d in dates],
-             "upper_95": [round(agg[d]["p"] + math.sqrt(agg[d]["u95"]), 2) for d in dates],
+             "lower_80": lower("l80"), "upper_80": upper("u80"), "lower_95": lower("l95"), "upper_95": upper("u95"),
              "actual": [agg[d]["act"] for d in dates]}
 
     # история продаж по тем же рядам
@@ -113,7 +112,13 @@ def get_forecast(req_id: int, product_id: int | None = None, store_id: int | Non
                      Sale.product_id.in_({k[0] for k in keys}), Sale.store_id.in_({k[1] for k in keys}))
               .group_by(Sale.sale_date).order_by(Sale.sale_date))
         hr = db.execute(hq).all()
-        hist = {"dates": [d.isoformat() for d, _ in hr], "quantity": [round(q, 2) for _, q in hr]}
+        sold = dict(hr)
+        if sold:
+            # дни без данных остаются на графике разрывом, а не склеиваются
+            first, days = min(sold), (max(sold) - min(sold)).days + 1
+            span = [first + timedelta(days=i) for i in range(days)]
+            hist = {"dates": [d.isoformat() for d in span],
+                    "quantity": [round(sold[d], 2) if d in sold else None for d in span]}
 
     # итог по рядам (таблица)
     prods = {p.id: p for p in db.scalars(select(Product))}
@@ -121,10 +126,11 @@ def get_forecast(req_id: int, product_id: int | None = None, store_id: int | Non
     per = {}
     for r in db.scalars(select(ForecastResult).where(ForecastResult.request_id == req_id)
                         .order_by(ForecastResult.forecast_date)):
-        e = per.setdefault((r.product_id, r.store_id), {"pred": 0.0, "v95": 0.0, "daily": []})
+        e = per.setdefault((r.product_id, r.store_id), {"pred": 0.0, "u95": [0.0, 0.0], "daily": []})
         e["daily"].append(round(r.predicted_qty, 1))
         e["pred"] += r.predicted_qty
-        e["v95"] += (r.upper_95 - r.predicted_qty) ** 2
+        e["u95"][0] += (r.upper_95 - r.predicted_qty) ** 2
+        e["u95"][1] += r.upper_95 - r.predicted_qty
     # продажи каждого ряда за столько же дней до прогноза (не больше 90): мини-график и сравнение уровней
     before: dict = {}
     if per and req.start_date:
@@ -142,8 +148,8 @@ def get_forecast(req_id: int, product_id: int | None = None, store_id: int | Non
 
     table = [{"product_id": pid, "store_id": sid, "sku": prods[pid].sku, "product": prods[pid].name,
               "store": stores[sid].name, "total_pred": round(v["pred"], 1),
-              "total_lower_95": round(max(v["pred"] - math.sqrt(v["v95"]), 0), 1),
-              "total_upper_95": round(v["pred"] + math.sqrt(v["v95"]), 1),
+              "total_lower_95": round(max(v["pred"] - spread(*v["u95"], RHO_DAYS), 0), 1),
+              "total_upper_95": round(v["pred"] + spread(*v["u95"], RHO_DAYS), 1),
               "change_pct": change((pid, sid), v), "history": before.get((pid, sid), []), "daily": v["daily"]}
              for (pid, sid), v in sorted(per.items(), key=lambda kv: (prods[kv[0][0]].sku, kv[0][1]))]
 
@@ -180,7 +186,7 @@ def recommendations(request_id: int | None = None, status: str | None = None, st
         q = q.where(Recommendation.store_id == store_id)
     if store_type:
         q = q.where(Recommendation.store_id.in_(select(Store.id).where(Store.store_type == store_type)))
-    return {"request_id": request_id,
+    return {"request_id": request_id, "stock_known": rep.has_stock(db),
             "items": [_rec_out(r) for r in db.scalars(q.order_by(Recommendation.order_date,
                                                                  Recommendation.product_id))]}
 

@@ -3,17 +3,19 @@ ABC/XYZ-анализ ассортимента и карточка товара."
 from __future__ import annotations
 
 import math
-from datetime import date, timedelta
+from datetime import timedelta
 
 import numpy as np
 import pandas as pd
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..ml.base import RHO_SERIES, spread
 from ..ml.registry import model_details
 from ..models import (Category, ForecastRequest, ForecastResult, MLModel, Product, Sale, Store,
                       store_type_name)
-from .reports import _sales_df, last_sales_date
+from ..sectors import current_sector
+from .reports import Periods, _sales_df, has_stock, last_sales_date
 from .settings_store import get_setting
 
 SOON_DAYS = 7          # «скоро закончится»: запаса меньше, чем на срок поставки + столько дней
@@ -56,15 +58,16 @@ def forecast_frame(db: Session, req: ForecastRequest | None, **scope) -> pd.Data
 
 
 def _daily_forecast(fc: pd.DataFrame, weight: pd.Series | None = None) -> dict:
-    """Сумма прогноза по рядам за каждый день. Ошибки рядов считаются независимыми: σ складываются как √Σσ²."""
+    """Сумма прогноза по рядам за каждый день. Границы складываются с учётом частично связанных ошибок."""
     if fc.empty:
         return {"dates": [], "pred": [], "lower": [], "upper": []}
     w = 1.0 if weight is None else weight
-    d = pd.DataFrame({"date": fc["date"], "p": fc["pred"] * w, "up": ((fc["u80"] - fc["pred"]) * w) ** 2,
-                      "lo": ((fc["pred"] - fc["l80"]) * w) ** 2}).groupby("date").sum().sort_index()
+    up, lo = (fc["u80"] - fc["pred"]) * w, (fc["pred"] - fc["l80"]) * w
+    d = pd.DataFrame({"date": fc["date"], "p": fc["pred"] * w, "up": up, "up2": up ** 2, "lo": lo,
+                      "lo2": lo ** 2}).groupby("date").sum().sort_index()
     return {"dates": [x.date().isoformat() for x in d.index], "pred": d["p"].round(2).tolist(),
-            "lower": np.clip(d["p"] - np.sqrt(d["lo"]), 0, None).round(2).tolist(),
-            "upper": (d["p"] + np.sqrt(d["up"])).round(2).tolist()}
+            "lower": np.clip(d["p"] - spread(d["lo2"], d["lo"], RHO_SERIES), 0, None).round(2).tolist(),
+            "upper": (d["p"] + spread(d["up2"], d["up"], RHO_SERIES)).round(2).tolist()}
 
 
 def series_state(db: Session, **scope) -> pd.DataFrame:
@@ -130,7 +133,7 @@ def attention(db: Session, limit: int = 8, **scope) -> dict:
     req = network_forecast(db)
     c = stock_cover(db, req, **scope)
     empty = {"running_out": [], "excess": [], "counts": {"critical": 0, "soon": 0, "excess": 0}, "extra_value": 0,
-             "request_id": req.id if req else None, "rules": {"soon": SOON_DAYS, "excess": EXCESS_DAYS, "keep": KEEP_DAYS}}
+             "request_id": req.id if req else None, "stock_known": has_stock(db), "rules": {"soon": SOON_DAYS, "excess": EXCESS_DAYS, "keep": KEEP_DAYS}}
     if c.empty:
         return empty
     out = c[c["days_left"] < c["lead"] + SOON_DAYS].sort_values(["days_left", "per_day"], ascending=[True, False])
@@ -145,14 +148,40 @@ def attention(db: Session, limit: int = 8, **scope) -> dict:
             "extra_value": round(float(exc["extra_value"].sum()), 2)}
 
 
+# ------------------------------------------------------------------ чей спрос меняется
+def trends(db: Session, fc: pd.DataFrame, price: pd.Series | None, limit: int = 5) -> dict:
+    """Товары, у которых прогноз заметнее всего отличается от продаж за последние четыре недели (в день)."""
+    end = last_sales_date(db)
+    if fc.empty or not end:
+        return {"up": [], "down": []}
+    rows = db.execute(select(Sale.product_id, Sale.store_id, func.avg(Sale.quantity))
+                      .where(Sale.sale_date > end - timedelta(days=28)).group_by(Sale.product_id, Sale.store_id)).all()
+    was = {(p, s): float(q) for p, s, q in rows}
+    f = fc.assign(price=price if price is not None else 0.0).groupby(["product_id", "store_id"]).agg(
+        now=("pred", "mean"), price=("price", "first")).reset_index()
+    f["was"] = [was.get(k, 0.0) for k in zip(f["product_id"], f["store_id"])]
+    g = f.groupby("product_id").agg(now=("now", "sum"), was=("was", "sum"), price=("price", "mean")).reset_index()
+    g = g[g["was"] > 0]
+    g["change"] = (g["now"] / g["was"] * 100 - 100).round(1)
+    g["delta"] = g["now"] - g["was"]
+    g["money"] = (g["delta"] * g["price"]).round(2)
+    prods = {p.id: p for p in db.scalars(select(Product))}
+    g["sku"], g["product"] = [prods[i].sku for i in g["product_id"]], [prods[i].name for i in g["product_id"]]
+    g[["now", "was", "delta"]] = g[["now", "was", "delta"]].round(1)
+    cols = ["product_id", "sku", "product", "now", "was", "change", "delta", "money"]
+    pick = lambda x, up: x.sort_values("change", ascending=not up)[cols].head(limit).to_dict("records")
+    return {"up": pick(g[g["change"] >= 1], True), "down": pick(g[g["change"] <= -1], False),
+            "counts": {"up": int((g["change"] >= 5).sum()), "down": int((g["change"] <= -5).sum()), "all": len(g)}}
+
+
 # ------------------------------------------------------------------ обзор сети
 def overview(db: Session, days: int = 90, **scope) -> dict:
     """Продажи вместе с прогнозом, магазины с динамикой и список позиций, требующих внимания."""
-    end = last_sales_date(db)
-    if not end:
+    pr = Periods(db, days)
+    if not pr.end:
         return {"empty": True}
-    start = end - timedelta(days=days - 1)
-    df = _sales_df(db, start - timedelta(days=days), end, scope.get("store_id"), scope.get("category_id"),
+    start, end = pr.start, pr.end
+    df = _sales_df(db, pr.prev_start, end, scope.get("store_id"), scope.get("category_id"),
                    scope.get("store_type"))
     cur, prev = df[df["sale_date"] >= pd.Timestamp(start)], df[df["sale_date"] < pd.Timestamp(start)]
     req = network_forecast(db)
@@ -173,23 +202,32 @@ def overview(db: Session, days: int = 90, **scope) -> dict:
         so = g["stock_left"].dropna()
         stores.append({"store_id": int(sid), "store": g["store"].iloc[0], "store_type": g["store_type"].iloc[0],
                        "revenue": round(rev, 2), "units": round(float(g["quantity"].sum()), 1),
-                       "share": round(rev / total * 100, 1), "change": round((rev - was) / was * 100, 1) if was else None,
+                       "share": round(rev / total * 100, 1), "change": pr.change(rev, was),
                        "stockout_rate": round(float((so <= 0).mean() * 100), 2) if len(so) else None,
                        "weekly": by_day[-n:].reshape(-1, 7).sum(axis=1).round(1).tolist() if n else []})
     stores.sort(key=lambda s: -s["revenue"])
-    products = (cur.groupby(["product_id", "sku", "product", "category"])
-                .agg(revenue=("revenue", "sum"), quantity=("quantity", "sum")).reset_index()
-                .sort_values("revenue", ascending=False).round(2).to_dict("records"))
+    was_p = prev.groupby("product_id")["revenue"].sum()
+    products = []
+    for (pid, sku, name, category), g in cur.groupby(["product_id", "sku", "product", "category"], dropna=False):
+        rev = float(g["revenue"].sum())
+        by_day = g.groupby("sale_date")["revenue"].sum().reindex(idx, fill_value=0).to_numpy()
+        n = len(by_day) // 7 * 7
+        products.append({"product_id": int(pid), "sku": sku, "product": name, "category": category,
+                         "revenue": round(rev, 2), "quantity": round(float(g["quantity"].sum()), 2),
+                         "share": round(rev / total * 100, 1), "change": pr.change(rev, float(was_p.get(pid, 0))),
+                         "weekly": by_day[-n:].reshape(-1, 7).sum(axis=1).round(1).tolist() if n else []})
+    products.sort(key=lambda p: -p["revenue"])
     active = db.scalar(select(MLModel).where(MLModel.is_active))
     try:
         base = (model_details(active).get("baseline") if active else None) or {}
     except FileNotFoundError:
         base = {}
-    return {"period": {"from": start.isoformat(), "to": end.isoformat(), "days": days},
+    return {"period": pr.as_dict(),
             "forecast": {"request_id": req.id if req else None, "horizon": req.horizon_days if req else None,
                          "quantity": _daily_forecast(fc), "revenue": _daily_forecast(fc, price)},
-            "stores": stores, "products": products, "naive_wape_week": base.get("wape_week"),
-            "attention": attention(db, **scope)}
+            "stores": stores, "products": products,
+            "naive_error": base.get("wape_7d") if active and active.wape_7d is not None else base.get("wape_week"),
+            "attention": attention(db, **scope), "trends": trends(db, fc, price)}
 
 
 # ------------------------------------------------------------------ «Что если»
@@ -221,7 +259,7 @@ def effects(db: Session) -> dict:
     общие для сети колебания убираются эффектом недели. Так инфляция и сезонность не выдаются за реакцию на цену.
     Оценка категории подтягивается к общей по сети тем сильнее, чем меньше в ней данных."""
     n, last = db.execute(select(func.count(Sale.id), func.max(Sale.sale_date))).one()
-    key = (str(db.get_bind().url), n, last)
+    key = (str(db.get_bind().url), current_sector(), n, last)
     if key in _effects_cache:
         return _effects_cache[key]
     df = pd.DataFrame(db.execute(select(Sale.product_id, Sale.store_id, Sale.sale_date, Sale.quantity, Sale.price,
@@ -245,7 +283,8 @@ def effects(db: Session) -> dict:
     g = g.dropna(subset=["y", "lp", "pm"])
     if len(g) < 100 or g["lp"].std() < 1e-4:
         return none
-    has_promo = g["pm"].std() > 1e-6
+    # где отметки об акциях нет, скидка выведена из цены: отдельного влияния акции по таким данным не измерить
+    has_promo = g["pm"].std() > 1e-6 and get_setting(db, "dataset").get("promo_known", True)
     cols = ["lp", "pm"] if has_promo else ["lp"]
     b, se = _fe_ols(g, cols)
     out = {"price": float(b[0]), "price_se": float(se[0]), "promo": float(b[1]) if has_promo else 0.0,
@@ -261,7 +300,8 @@ def effects(db: Session) -> dict:
                 eff[k] = w * float(cb[j]) + (1 - w) * out[k]
                 eff[k + "_se"] = math.sqrt((w * float(cs[j])) ** 2 + ((1 - w) * out[k + "_se"]) ** 2)
         out["categories"][int(cat or 0)] = eff
-    _effects_cache.clear()
+    for old in [k for k in _effects_cache if k[:2] == key[:2]]:
+        _effects_cache.pop(old, None)
     _effects_cache[key] = out
     return out
 
@@ -307,6 +347,7 @@ def scenario(db: Session, price_pct: float = 0.0, promo_days: int = 0, horizon: 
     df = df.assign(q1=q1, r0=r0, r1=r1)
     d = df.groupby("date")[["pred", "q1", "r0", "r1"]].sum().round(2)
     s = df.groupby(["product_id", "store_id"]).agg(q0=("pred", "sum"), q1=("q1", "sum"), stock=("stock", "first"))
+    s["stock"] = pd.to_numeric(s["stock"], errors="coerce")
     short0, short1 = int((s["q0"] > s["stock"]).sum()), int((s["q1"] > s["stock"]).sum())
     need = float((s["q1"] - np.maximum(s["q0"], s["stock"].fillna(0))).clip(lower=0).sum())
     items = df.groupby(["product_id", "sku", "product"])[["pred", "q1", "r0", "r1"]].sum().reset_index()
@@ -321,7 +362,9 @@ def scenario(db: Session, price_pct: float = 0.0, promo_days: int = 0, horizon: 
                    "revenue_new": round(float(r1.sum()), 2), "revenue_pct": pct(r1.sum(), r0.sum()),
                    "units_range": [pct(lo[0].sum(), pred.sum()), pct(hi[0].sum(), pred.sum())],
                    "revenue_range": [pct(lo[1].sum(), r0.sum()), pct(hi[1].sum(), r0.sum())]},
-        "curve": curve, "shortage": {"series": len(s), "base": short0, "scenario": short1, "extra_units": round(need, 1)},
+        "curve": curve,
+        "shortage": {"stock_known": has_stock(db), "series": len(s), "base": short0, "scenario": short1,
+                     "extra_units": round(need, 1)},
         "effects": {"ok": eff["ok"], "weeks": eff["weeks"], "price": round(float(np.average(e, weights=pred + 1e-9)), 3),
                     "price_se": round(float(np.average(es, weights=pred + 1e-9)), 3),
                     "promo_pct": round(math.expm1(float(np.average(m, weights=pred + 1e-9))) * 100, 1),
@@ -350,7 +393,8 @@ def abc_xyz(db: Session, days: int = 365, level: str = "product", **scope) -> di
     end = last_sales_date(db)
     if not end:
         return {"items": [], "matrix": {}, "days": days}
-    weeks = max(days // 7, 4)
+    first_day = db.scalar(select(func.min(Sale.sale_date)))
+    weeks = max(min(days, (end - first_day).days + 1) // 7, 4)
     start = end - timedelta(days=weeks * 7 - 1)
     df = _sales_df(db, start, end, scope.get("store_id"), scope.get("category_id"), scope.get("store_type"))
     if df.empty:
@@ -359,7 +403,10 @@ def abc_xyz(db: Session, days: int = 365, level: str = "product", **scope) -> di
     df["week"] = (df["sale_date"] - pd.Timestamp(start)).dt.days // 7
     wk = df.pivot_table(index=keys, columns="week", values="quantity", aggfunc="sum").reindex(columns=range(weeks))
     tot = df.groupby(keys).agg(revenue=("revenue", "sum"), units=("quantity", "sum")).reindex(wk.index)
-    rows = wk.to_numpy(float)
+    # в неделе с пропусками в источнике продажи приводятся к полной неделе, иначе пропуск выглядел бы колебанием спроса
+    known = pd.DatetimeIndex(db.scalars(select(Sale.sale_date).where(Sale.sale_date >= start).distinct()).all())
+    per_week = pd.Series((known - pd.Timestamp(start)).days // 7).value_counts().reindex(range(weeks)).to_numpy(float)
+    rows = wk.to_numpy(float) * (7 / per_week)
     cv = []
     for r in rows:
         # недели до первой продажи не считаем: товар ещё не продавался; пропуски внутри – ноль продаж
@@ -423,10 +470,14 @@ def product_card(db: Session, product_id: int, store_id: int | None = None) -> d
     day = df.groupby("date")["q"].sum()
     hist = day.reindex(pd.date_range(max(day.index.min(), E - pd.Timedelta(days=89)), E), fill_value=0)
     # сезонность: месяц сравнивается со средним своего года, чтобы рост продаж не выдавался за сезон
+    known = pd.DatetimeIndex(db.scalars(select(Sale.sale_date).distinct()).all())
     full = day.reindex(pd.date_range(day.index.min(), E), fill_value=0)
+    full = full[full.index.isin(known)]                  # без дней, за которые в источнике нет данных
     roll = full.rolling(365, center=True, min_periods=180).mean()
     ratio = (full / roll.where(roll > 0)).dropna()
     month = ratio.groupby(ratio.index.month).agg(["mean", "size"])
+    if len(full) < 360:
+        month = month.iloc[:0]                           # меньше года данных: сезон от роста продаж не отличить
     season = [round(float(month["mean"].get(m)) * 100, 1) if month["size"].get(m, 0) >= 20 else None for m in range(1, 13)]
     wd = full[-364:].groupby(full[-364:].index.day_of_week).mean()
     weekday = [round(float(wd.get(i, 0) / wd.mean() * 100), 1) if wd.mean() else None for i in range(7)]
@@ -453,24 +504,29 @@ def product_card(db: Session, product_id: int, store_id: int | None = None) -> d
     fdaily = _daily_forecast(fc)
     per_day = float(np.mean(fdaily["pred"])) if fdaily["pred"] else None
     units, was = float(last90["q"].sum()), float(prev90["q"].sum())
-    cls = next((i for i in abc_xyz(db, 365)["items"] if i["product_id"] == product_id), None)
+    pr = Periods(db, 90)
+    abc = abc_xyz(db, 365)
+    cls = next((i for i in abc["items"] if i["product_id"] == product_id), None)
     eff = effects(db)
     ce = eff["categories"].get(int(p.category_id or 0), eff)
     prices = last90["price"].dropna()
     return {
         "product": info, "store_id": store_id,
-        "cards": {"units": round(units, 1), "units_change": round((units / was - 1) * 100, 1) if was else None,
+        "cards": {"units": round(units, 1), "units_change": pr.change(units, was), "days": pr.days, "per_day": round(units / pr.n, 1),
+                  "stock_known": has_stock(db),
                   "revenue": round(float(last90["rev"].sum()), 2), "price": round(float(prices.iloc[-1]), 2) if len(prices) else p.price,
                   "price_min": round(float(prices.min()), 2) if len(prices) else None,
                   "price_max": round(float(prices.max()), 2) if len(prices) else None, "stock": stock,
                   "days_left": round(stock / per_day, 1) if stock is not None and per_day else None,
                   "forecast": round(sum(fdaily["pred"]), 1), "horizon": len(fdaily["pred"])},
-        "history": {"dates": [d.date().isoformat() for d in hist.index], "quantity": hist.round(2).tolist()},
+        "history": {"dates": [d.date().isoformat() for d in hist.index],
+                    "quantity": [round(float(v), 2) if d in known else None for d, v in hist.items()]},
         "forecast": fdaily,
         "weekly": {"dates": [d.date().isoformat() for d in wk.index], "quantity": wk["q"].round(1).tolist(),
                    "price": [round(float(v), 2) if pd.notna(v) else None for v in wk["price"]],
                    "promo": [bool(v > 0.2) for v in wk["promo"]]},
         "season": season, "weekday": weekday, "stores": rows,
-        "class": {"code": cls["cls"], "advice": ADVICE[cls["cls"]], "cv": cls["cv"], "share": cls["share"]} if cls else None,
+        "class": {"code": cls["cls"], "advice": ADVICE[cls["cls"]], "cv": cls["cv"], "share": cls["share"],
+                  "days": abc["days"]} if cls else None,
         "effects": {"ok": eff["ok"], "price": round(ce["price"], 2), "promo_pct": round(math.expm1(ce["promo"]) * 100, 1)},
     }

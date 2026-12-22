@@ -1,9 +1,14 @@
 import numpy as np
+import pandas as pd
 
 from app.db import SessionLocal
-from app.ml.base import metrics, seasonal_naive, weekday_profile
-from app.ml.dataset import load_series
+from app.ml.base import metrics, seasonal_naive, spread, weekday_profile
+from app.ml.dataset import SeriesData, load_series
+from app.ml.ensemble import EnsembleForecaster, fill_gaps
 from app.ml.registry import make_forecaster
+
+FEATURES = {"lags": [7, 14], "rolling_windows": [7], "calendar": True, "holidays": True, "promo": True, "price": True,
+            "weather": True}
 
 
 def test_metrics():
@@ -74,3 +79,42 @@ def test_refresh_old_demo_only_when_untouched(client):
     assert db.scalar(select(func.count(Sale.id))) == rows
     assert not list(settings.backup_dir.glob("demandai_before_*"))
     db.close()
+
+
+def _toy_series(days: int = 200, growth: float = 0.0) -> SeriesData:
+    """Три ряда с недельным профилем; последние 14 дней продажи растут на growth в день. Один ряд с пропуском."""
+    rng = np.random.default_rng(0)
+    week = np.array([1, .9, .9, 1, 1.2, 1.5, .8])
+    t = np.arange(days)
+    trend = np.where(t >= days - 14, (1 + growth) ** (t - days + 14), 1.0)
+    Y = np.stack([rng.poisson(m * week[t % 7] * trend) for m in (10, 25, 60)]).astype(float)
+    censored = np.zeros_like(Y, bool)
+    censored[1, 100:110], Y[1, 100:110] = True, 0
+    return SeriesData([(i, 1) for i in range(3)], pd.date_range("2020-01-01", periods=days), Y, np.zeros_like(Y),
+                      np.ones_like(Y), np.zeros(3), censored, np.ones(3, int), ["x"] * 3,
+                      pd.DataFrame(columns=["date", "region", "temperature", "is_holiday"]), "toy", "KZ")
+
+
+def test_ensemble_growth_is_limited():
+    """Недавний всплеск не разгоняет прогноз без предела: за 90 дней не больше чем в 1,5 раза от первой недели."""
+    data = _toy_series(growth=0.06)
+    m = EnsembleForecaster({"n_estimators": 60, "min_data_in_leaf": 20}, FEATURES)
+    m.fit(data, 200)
+    P = m.predict(data, 200, 90)
+    first, last = P[:, :7].mean(axis=1), P[:, -7:].mean(axis=1)
+    assert (first > data.Y[:, 100:180].mean(axis=1)).all()          # рост замечен
+    assert (last < 1.6 * first).all()
+    assert np.allclose(P[:, :7], m.predict(data, 200, 7))           # на неделю вперёд ограничение не действует
+
+
+def test_ensemble_fills_gaps_instead_of_zero_sales():
+    data = _toy_series()
+    filled = fill_gaps(data, 200)
+    assert data.Y[1, 100:110].sum() == 0 and 15 < filled.Y[1, 100:110].mean() < 35
+    assert np.array_equal(filled.Y[0], data.Y[0])
+
+
+def test_spread_between_independent_and_linked_errors():
+    d = np.array([3.0, 4.0])
+    assert spread((d ** 2).sum(), d.sum(), 0) == 5 and spread((d ** 2).sum(), d.sum(), 1) == 7
+    assert 5 < spread((d ** 2).sum(), d.sum(), 0.5) < 7

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
 from ..models import Report
+from ..sectors import current_sector
 from ..security import Principal, require_roles
 from ..services import reports as rep
 from ..services.audit import audit
@@ -62,7 +63,7 @@ def report(report_type: str, format: str = "xlsx", group_by: str = "category", p
         data, mime = rep.export(df, format, TITLES[report_type])
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    fname = f"{report_type}_{datetime.now():%Y%m%d_%H%M%S}.{format}"
+    fname = f"{report_type}_{current_sector()}_{datetime.now():%Y%m%d_%H%M%S}.{format}"
     path = settings.export_dir / fname
     path.write_bytes(data)
     db.add(Report(report_type=report_type, file_format=format, file_path=str(path), user_id=principal.id))

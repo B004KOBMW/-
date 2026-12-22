@@ -1,6 +1,7 @@
 """Начальное заполнение БД: роли, демо-пользователи и пример данных."""
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -9,8 +10,10 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from .config import settings
+from .db import SessionLocal
 from .models import (ROLES, Category, ExternalFactor, ForecastRequest, ForecastResult, MLModel, Product,
                      Recommendation, Role, Sale, Store, TrainingJob, User)
+from .sectors import DEFAULT, SECTORS, current_sector, sector_name, use_sector
 from .security import hash_password
 from .services.importer import import_dataframe, read_table
 from .services.integrations import refresh_external_factors
@@ -35,12 +38,23 @@ def ensure_roles(db: Session) -> None:
 
 # Отпечатки прежних синтетических демо-данных (строк, сумма продаж): версии 2.0–3.0 и 3.1
 OLD_DEMO = {(49640, 1947221), (49640, 2125794)}
+FAST = ("ensemble", "lightgbm")   # обучаются за секунды, поэтому сразу при запуске; остальные – в фоне
 DEMO_META = {"code": "demo", "name": "Синтетические демо-данные", "currency": "₸", "country": "KZ",
-             "synthetic": True, "note": "созданы скриптом, реальных продаж в них нет"}
+             "synthetic": True, "gaps_unknown": False, "note": "созданы скриптом, реальных продаж в них нет"}
 
 
-def dataset_source() -> tuple[Path, dict]:
-    """Папка с файлами для загрузки и описание набора. Если Kaggle недоступен – синтетический пример."""
+def dataset_source() -> tuple[Path, dict] | None:
+    """Папка с файлами текущего направления и описание набора. Если Kaggle недоступен – синтетический пример.
+
+    Синтетический пример один и относится к направлению «Продукты», у остальных направлений есть только выборки Kaggle."""
+    if current_sector() != DEFAULT:
+        folder = settings.sample_dir / SECTORS[current_sector()]["folder"]
+        if settings.dataset != "kaggle":
+            return None
+        if not (folder / "dataset.json").exists():
+            log.warning("Нет выборки %s – соберите её: python -m scripts.kaggle_dataset --online", folder)
+            return None
+        return folder, json.loads((folder / "dataset.json").read_text(encoding="utf-8"))
     if settings.dataset == "kaggle":
         try:
             from .datasets.kaggle import prepare
@@ -66,7 +80,7 @@ def refresh_old_demo(db: Session) -> bool:
     if db.get_bind().dialect.name != "sqlite":
         log.warning("В базе синтетические демо-данные. Чтобы получить датасет Kaggle, создайте пустую базу.")
         return False
-    if dataset_source()[1].get("synthetic"):
+    if (dataset_source() or (None, {"synthetic": True}))[1].get("synthetic"):
         return False  # Kaggle недоступен – оставляем всё как есть
     import sqlite3
     path = settings.backup_dir / f"demandai_before_kaggle_{datetime.now():%Y%m%d_%H%M%S}.db"
@@ -115,30 +129,40 @@ def apply_names(db: Session) -> int:
     return n
 
 
-def ensure_forecast(db: Session, horizon: int = 30) -> ForecastRequest | None:
-    """Первый прогноз по всей сети: от него считаются обзор, закупки и «Что если».
+def ensure_forecast(db: Session, horizon: int = 30, rebuild: bool = False) -> ForecastRequest | None:
+    """Первый прогноз по всему направлению: от него считаются обзор, закупки и «Что если».
 
-    Без него после первого запуска эти страницы были бы пустыми. Если прогноз по сети уже есть, ничего не делает."""
+    Без него после первого запуска эти страницы были бы пустыми. Если такой прогноз уже есть, ничего не делает,
+    кроме случая rebuild=True (появилась более точная модель)."""
     from .services.analytics import network_forecast
     from .services.forecasting import run_forecast
-    if not settings.seed_demo or not db.scalar(select(MLModel.id).where(MLModel.is_active)) or network_forecast(db):
+    if not settings.seed_demo or not db.scalar(select(MLModel.id).where(MLModel.is_active)):
+        return None
+    if network_forecast(db) and not rebuild:
         return None
     req = ForecastRequest(horizon_days=horizon, status="new")
     db.add(req)
     db.commit()
     run_forecast(db, req)
     if req.status != "done":
-        log.warning("Первый прогноз не построен: %s", req.message)
+        log.warning("%s: первый прогноз не построен: %s", sector_name(), req.message)
         for child in (ForecastResult, Recommendation):
             db.execute(delete(child).where(child.request_id == req.id))
         db.delete(req)
         db.commit()
         return None
-    log.info("Первый прогноз по сети готов: %s", req.message)
+    log.info("%s: прогноз готов. %s", sector_name(), req.message)
     return req
 
 
+def ensure_forecasts(db: Session, rebuild: set[str] = frozenset()) -> None:
+    for sector in SECTORS:
+        with use_sector(sector):
+            ensure_forecast(db, rebuild=sector in rebuild)
+
+
 def seed(db: Session) -> None:
+    """Роли, пользователи и данные всех направлений. Обучение моделей – отдельно, в train_missing()."""
     ensure_roles(db)
     if not settings.seed_demo:
         if not db.scalar(select(func.count(User.id))):
@@ -153,14 +177,23 @@ def seed(db: Session) -> None:
             db.add(User(username=username, password_hash=hash_password(pwd), role_id=roles[role], full_name=name,
                         email=f"{username}@demandai.local"))
         db.commit()
-    if db.scalar(select(func.count(Sale.id))):
+    # в базу с собственными данными пользователя (у набора нет кода) примеры других направлений не добавляются
+    own_data = db.scalar(select(Sale.id).limit(1)) and not get_setting(db, "dataset")["code"]
+    for sector in SECTORS:
+        with use_sector(sector):
+            if not own_data and not db.scalar(select(Sale.id).limit(1)):
+                _load_sector(db)
+
+
+def _load_sector(db: Session) -> None:
+    source = dataset_source()
+    if not source:
         return
-    sample, meta = dataset_source()
+    sample, meta = source
     if not any((sample / f).exists() for f in ("sales.csv", "sales.csv.gz")):
         log.warning("Нет файлов примера в %s – запустите scripts/generate_sample_data.py", sample)
         return
-    log.info("Загрузка набора «%s» из %s ...", meta["name"], sample)
-    set_setting(db, "dataset", meta)
+    log.info("%s: загрузка набора «%s» из %s ...", sector_name(), meta["name"], sample)
     for name, dtype in (("stores.csv", "stores"), ("products.csv", "products"),
                         ("external_factors.csv", "external"), ("sales.csv", "sales"),
                         ("sales.csv.gz", "sales")):
@@ -168,11 +201,43 @@ def seed(db: Session) -> None:
         if path.exists():
             res = import_dataframe(db, read_table(path.read_bytes(), name), dtype)
             log.info("  %s: %s строк", name, res.rows_loaded)
+    set_setting(db, "dataset", meta)
     refresh_external_factors(db, fetch_weather=False)
-    if settings.train_on_seed:
-        from .ml.registry import start_training
-        # обучаем все три алгоритма; активной становится модель с наименьшей WAPE
-        for algo in settings.seed_algorithms:
-            log.info("Обучение стартовой модели %s ...", algo)
-            start_training(db, algo, None, trigger="manual", user_id=None, activate_if_better=True,
-                           background=False)
+
+
+def train_missing(db: Session, only: tuple[str, ...] | None = None) -> set[str]:
+    """Обучает алгоритмы из SEED_ALGORITHMS, которых ещё нет у направлений со встроенными данными.
+
+    Активной становится модель с наименьшей ошибкой на неделю вперёд. Возвращает направления, где активная сменилась."""
+    changed = set()
+    if not (settings.seed_demo and settings.train_on_seed):
+        return changed
+    from .ml.registry import ALGORITHMS, start_training
+    for sector in SECTORS:
+        with use_sector(sector):
+            if not get_setting(db, "dataset")["code"] or not db.scalar(select(Sale.id).limit(1)):
+                continue
+            before = db.scalar(select(MLModel.id).where(MLModel.is_active))
+            # у моделей до версии 6.0 нет ошибки на неделю вперёд: их обучаем заново, чтобы сравнение было честным
+            have = set(db.scalars(select(MLModel.algorithm).where(MLModel.wape_7d.is_not(None)).distinct()))
+            for algo in settings.seed_algorithms:
+                if algo in ALGORITHMS and ALGORITHMS[algo].algorithm not in have and (only is None or algo in only):
+                    log.info("%s: обучение модели %s ...", sector_name(), ALGORITHMS[algo].algorithm)
+                    start_training(db, algo, None, trigger="manual", user_id=None, activate_if_better=True,
+                                   background=False)
+            db.expire_all()                      # модели сохранены в другой сессии
+            if db.scalar(select(MLModel.id).where(MLModel.is_active)) != before:
+                changed.add(sector)
+    return changed
+
+
+def train_rest_in_background() -> None:
+    """Prophet и LSTM для сравнения: они учатся дольше, поэтому приложение открывается, не дожидаясь их."""
+    import threading
+
+    def run():
+        with SessionLocal() as db:
+            changed = train_missing(db)
+            ensure_forecasts(db, rebuild=changed)
+
+    threading.Thread(target=run, name="seed-models", daemon=True).start()

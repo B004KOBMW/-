@@ -19,7 +19,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from .db import Base
+from .db import Base, SectorScoped
 
 ROLES = {
     "admin": "Администратор",
@@ -33,6 +33,7 @@ STORE_TYPES = {
     "grocery": "Продукты",
     "electronics": "Цифровая техника",
     "clothing": "Одежда и обувь",
+    "online": "Интернет-магазин",
 }
 # форматы магазинов датасета Kaggle; названия условные, по средней площади магазинов формата
 STORE_FORMATS = {"st01": "Гипермаркет", "st02": "Супермаркет", "st03": "Минимаркет", "st04": "Универсам"}
@@ -82,29 +83,32 @@ class ApiKey(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
-class Category(Base):
+class Category(SectorScoped, Base):
     __tablename__ = "categories"
+    __table_args__ = (UniqueConstraint("sector", "name", name="uq_category_sector"),)
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(100), unique=True)
+    name: Mapped[str] = mapped_column(String(100))
     parent_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id"))
 
 
-class Store(Base):
+class Store(SectorScoped, Base):
     __tablename__ = "stores"
+    __table_args__ = (UniqueConstraint("sector", "code", name="uq_store_sector"),)
     id: Mapped[int] = mapped_column(primary_key=True)
-    code: Mapped[str] = mapped_column(String(40), unique=True)
+    code: Mapped[str] = mapped_column(String(40))
     name: Mapped[str] = mapped_column(String(120))
     city: Mapped[str | None] = mapped_column(String(80))
     region: Mapped[str | None] = mapped_column(String(80))
     store_type: Mapped[str] = mapped_column(String(20), default="grocery", server_default="grocery")
 
 
-class Product(Base):
+class Product(SectorScoped, Base):
     __tablename__ = "products"
-    __table_args__ = (CheckConstraint("price >= 0", name="ck_products_price"),)
+    __table_args__ = (CheckConstraint("price >= 0", name="ck_products_price"),
+                      UniqueConstraint("sector", "sku", name="uq_product_sector"))
     id: Mapped[int] = mapped_column(primary_key=True)
     category_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id"))
-    sku: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    sku: Mapped[str] = mapped_column(String(40), index=True)
     name: Mapped[str] = mapped_column(String(200))
     unit: Mapped[str] = mapped_column(String(10), default="шт")
     price: Mapped[float] = mapped_column(Float, default=0)
@@ -114,7 +118,7 @@ class Product(Base):
     category: Mapped[Category | None] = relationship(lazy="joined")
 
 
-class Sale(Base):
+class Sale(SectorScoped, Base):
     __tablename__ = "sales"
     __table_args__ = (
         UniqueConstraint("product_id", "store_id", "sale_date", name="uq_sales_day"),
@@ -143,7 +147,7 @@ class ExternalFactor(Base):
     is_holiday: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
-class ImportLog(Base):
+class ImportLog(SectorScoped, Base):
     __tablename__ = "import_logs"
     id: Mapped[int] = mapped_column(primary_key=True)
     data_type: Mapped[str] = mapped_column(String(30))
@@ -157,7 +161,7 @@ class ImportLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
-class MLModel(Base):
+class MLModel(SectorScoped, Base):
     __tablename__ = "ml_models"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(100))
@@ -169,14 +173,16 @@ class MLModel(Base):
     rmse: Mapped[float | None] = mapped_column(Float)
     mae: Mapped[float | None] = mapped_column(Float)
     wape: Mapped[float | None] = mapped_column(Float)
-    wape_week: Mapped[float | None] = mapped_column(Float)  # WAPE по недельным суммам
+    wape_week: Mapped[float | None] = mapped_column(Float)  # WAPE по недельным суммам, прогноз сразу на 4 недели
+    wape_7d: Mapped[float | None] = mapped_column(Float)    # то же, но прогноз на 7 дней вперёд, обновляется каждую неделю
+    wape_total: Mapped[float | None] = mapped_column(Float)  # то же, что wape_7d, по сумме всех товаров направления
     dataset_ref: Mapped[str | None] = mapped_column(String(200))
     artifact_uri: Mapped[str] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
-class TrainingJob(Base):
+class TrainingJob(SectorScoped, Base):
     __tablename__ = "training_jobs"
     id: Mapped[int] = mapped_column(primary_key=True)
     algorithm: Mapped[str] = mapped_column(String(50))
@@ -191,7 +197,7 @@ class TrainingJob(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
-class ForecastRequest(Base):
+class ForecastRequest(SectorScoped, Base):
     __tablename__ = "forecast_requests"
     __table_args__ = (CheckConstraint("horizon_days BETWEEN 1 AND 365", name="ck_horizon"),)
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -210,7 +216,7 @@ class ForecastRequest(Base):
     model: Mapped[MLModel | None] = relationship(lazy="joined")
 
 
-class ForecastResult(Base):
+class ForecastResult(SectorScoped, Base):
     __tablename__ = "forecast_results"
     id: Mapped[int] = mapped_column(primary_key=True)
     request_id: Mapped[int] = mapped_column(ForeignKey("forecast_requests.id", ondelete="CASCADE"), index=True)
@@ -225,7 +231,7 @@ class ForecastResult(Base):
     actual_qty: Mapped[float | None] = mapped_column(Float)
 
 
-class Recommendation(Base):
+class Recommendation(SectorScoped, Base):
     __tablename__ = "recommendations"
     id: Mapped[int] = mapped_column(primary_key=True)
     request_id: Mapped[int] = mapped_column(ForeignKey("forecast_requests.id", ondelete="CASCADE"), index=True)
@@ -247,7 +253,7 @@ class Recommendation(Base):
     store: Mapped[Store] = relationship(lazy="joined")
 
 
-class Report(Base):
+class Report(SectorScoped, Base):
     __tablename__ = "reports"
     id: Mapped[int] = mapped_column(primary_key=True)
     report_type: Mapped[str] = mapped_column(String(40))

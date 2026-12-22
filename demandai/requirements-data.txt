@@ -1,0 +1,3 @@
+-r requirements.txt
+# чтение Parquet; нужен только для пересборки выборок интернет-магазинов (scripts/kaggle_dataset.py --online)
+pyarrow>=18

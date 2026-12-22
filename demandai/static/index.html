@@ -26,8 +26,8 @@
         <h1>Сколько купят завтра и что заказать сегодня</h1>
         <div id="hero-chart" class="hero-chart" aria-hidden="true"></div>
       </div>
-      <div class="block ink"><b>3 модели ИИ</b><span>LightGBM, Prophet и LSTM сравниваются на реальных продажах, работает лучшая</span></div>
-      <div class="block lime"><b>Заказ готов</b><span>Система считает, что, сколько и когда заказать каждому магазину</span></div>
+      <div class="block ink"><b>4 направления</b><span>Продукты, бытовая и цифровая техника, косметика. Для каждого своя модель ИИ: сравниваются четыре, работает лучшая</span></div>
+      <div class="block lime"><b>Заказ готов</b><span>Система считает, что, сколько и когда заказать</span></div>
     </div>
     <div class="login-side">
       <form id="login-form" class="card login-card">
@@ -61,11 +61,12 @@
     </header>
     <div id="notif-panel" class="card popover notif-panel hidden"></div>
     <div id="user-panel" class="card popover user-panel hidden"></div>
+    <nav id="sectorbar" class="sectorbar hidden" aria-label="Направление"></nav>
     <main id="content" class="content"></main>
     <nav id="tabbar" class="tabbar" aria-label="Разделы"></nav>
   </div>
   <div id="palette" class="palette hidden" role="dialog" aria-label="Поиск"><div class="card palette-card">
-    <div class="palette-input"><span data-icon="search"></span><input id="palette-q" placeholder="Товар, магазин или раздел" autocomplete="off" spellcheck="false"><kbd>Esc</kbd></div>
+    <div class="palette-input"><span data-icon="search"></span><input id="palette-q" placeholder="Товар, магазин, направление или раздел" autocomplete="off" spellcheck="false"><kbd>Esc</kbd></div>
     <div id="palette-list" class="palette-list"></div></div></div>
   <div id="toast" class="toast hidden" role="status"></div>
   <div id="modal" class="modal hidden"><div class="card modal-card" id="modal-body"></div></div>

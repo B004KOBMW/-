@@ -11,13 +11,14 @@ from ..models import MLModel, TrainingJob
 from ..security import Principal, require_roles
 from ..services.audit import audit
 from ..services.integrations import reschedule, scheduler_status
+from ..services.reports import model_error
 from ..services.settings_store import get_setting, set_setting
 
 router = APIRouter(prefix="/api/v1/models", tags=["ML-модели"])
 
 
 class TrainIn(BaseModel):
-    algorithm: str = "lightgbm"
+    algorithm: str = "ensemble"
     hyperparams: dict | None = None
     activate_if_better: bool = False
 
@@ -37,7 +38,7 @@ class ScheduleIn(BaseModel):
     day_of_week: str = "sun"
     hour: int = 2
     minute: int = 0
-    algorithms: list[str] = ["lightgbm"]
+    algorithms: list[str] = ["ensemble"]
 
 
 class ReplenishmentIn(BaseModel):
@@ -48,7 +49,8 @@ class ReplenishmentIn(BaseModel):
 def _model_out(m: MLModel) -> dict:
     return {"id": m.id, "name": m.name, "algorithm": m.algorithm, "version": m.version,
             "hyperparams": m.hyperparams, "features": m.features, "mape": m.mape, "rmse": m.rmse, "mae": m.mae,
-            "wape": m.wape, "wape_week": m.wape_week, "dataset_ref": m.dataset_ref, "is_active": m.is_active, "created_at": m.created_at}
+            "wape": m.wape, "wape_week": m.wape_week, "wape_7d": m.wape_7d,
+            "wape_total": m.wape_total, "error": model_error(m), "dataset_ref": m.dataset_ref, "is_active": m.is_active, "created_at": m.created_at}
 
 
 @router.get("", summary="Реестр моделей")

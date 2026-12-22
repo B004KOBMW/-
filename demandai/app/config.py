@@ -46,9 +46,9 @@ class Settings:
     dataset_dir: Path = Path(os.getenv("DATASET_DIR", str(BASE_DIR / "sample_data" / "kaggle")))
     # true – остановиться с ошибкой, если Kaggle недоступен (для CI), а не переходить на синтетические данные
     dataset_required: bool = _bool("DATASET_REQUIRED", False)
-    # Обучить LightGBM при первом запуске, чтобы прогноз был доступен сразу
+    # Обучить модели при первом запуске, чтобы прогноз был доступен сразу
     train_on_seed: bool = _bool("TRAIN_ON_SEED", True)
-    seed_algorithms: list[str] = [a.strip() for a in os.getenv("SEED_ALGORITHMS", "lightgbm,prophet,lstm").split(",")
+    seed_algorithms: list[str] = [a.strip() for a in os.getenv("SEED_ALGORITHMS", "ensemble,lightgbm,prophet,lstm").split(",")
                                   if a.strip()]
 
     holiday_country: str = os.getenv("HOLIDAY_COUNTRY", "KZ")

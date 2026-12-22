@@ -1,0 +1,18 @@
+{
+  "code": "kaggle-beauty",
+  "name": "eCommerce Events History in Cosmetics Shop (REES46)",
+  "url": "https://www.kaggle.com/datasets/mkechinov/ecommerce-events-history-in-cosmetics-shop",
+  "license": "бесплатно с указанием источника (REES46, rees46.com)",
+  "currency": "₸",
+  "currency_note": "рубли переведены в тенге по среднему курсу 6,05",
+  "country": "RU",
+  "synthetic": false,
+  "gaps_unknown": true,
+  "promo_known": false,
+  "note": "реальные покупки в интернет-магазине; коды и бренды настоящие, категория указана по специализации бренда",
+  "source_rows": 1286880,
+  "rows": 5354,
+  "series": 36,
+  "date_from": "2019-10-01",
+  "date_to": "2020-02-29"
+}

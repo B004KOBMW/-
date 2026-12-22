@@ -1,7 +1,6 @@
 """Внешние факторы (FR-03), передача заказов в ERP, резервное копирование, плановое переобучение (FR-10)."""
 from __future__ import annotations
 
-import io
 import json
 import logging
 import zipfile
@@ -16,6 +15,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import Base, SessionLocal, engine
 from ..models import ExternalFactor, Recommendation, Sale, Store
+from ..sectors import SECTORS, use_sector
 from .settings_store import get_setting
 
 log = logging.getLogger("demandai")
@@ -138,9 +138,13 @@ def _scheduled_retrain():
         cfg = get_setting(db, "retrain_schedule")
         if not cfg.get("enabled"):
             return
-        for algo in cfg.get("algorithms", ["lightgbm"]):
-            start_training(db, algo, None, trigger="schedule", user_id=None, activate_if_better=True,
-                           background=False)
+        for sector in SECTORS:
+            with use_sector(sector):
+                if not db.scalar(select(Sale.id).limit(1)):
+                    continue
+                for algo in cfg.get("algorithms", ["ensemble"]):
+                    start_training(db, algo, None, trigger="schedule", user_id=None, activate_if_better=True,
+                                   background=False)
     finally:
         db.close()
 
