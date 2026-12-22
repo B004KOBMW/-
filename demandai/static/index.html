@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>DemandAI – прогнозирование спроса</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%224%22 fill=%22%234f46e5%22/%3E%3Cpath d=%22M3 11l3-3 2 2 5-5%22 stroke=%22white%22 stroke-width=%221.7%22 fill=%22none%22 stroke-linecap=%22round%22/%3E%3C/svg%3E">
+  <script>
+    // тема применяется до отрисовки, чтобы не было «вспышки» светлого фона
+    (function () {
+      var t = localStorage.getItem("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", t);
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/style.css?v=__V__">
+  <script src="/static/vendor/echarts.min.js?v=__V__"></script>
+</head>
+<body>
+  <!-- Вход -->
+  <section id="login-view" class="login hidden">
+    <div class="login-hero">
+      <div class="logo"><span class="brand-mark" data-icon="trend"></span>DemandAI</div>
+      <div>
+        <h1>Прогноз спроса и план закупок за минуты</h1>
+        <p>ИИ-модели LightGBM, Prophet и LSTM учитывают сезонность, праздники, промоакции и погоду, а система
+          сама рассчитывает, что и когда заказать.</p>
+        <div id="hero-chart" class="hero-chart"></div>
+      </div>
+      <div class="hero-points">
+        <span data-icon="target">Интервалы 80 % и 95 %</span>
+        <span data-icon="cart">Рекомендации по закупкам</span>
+        <span data-icon="file">Отчёты XLSX, PDF, CSV</span>
+      </div>
+    </div>
+    <div class="login-side">
+      <button class="icon-btn theme-float theme-toggle" title="Сменить тему"></button>
+      <form id="login-form" class="card login-card">
+        <div>
+          <h2>Вход в систему</h2>
+          <p class="muted small" style="margin:4px 0 0">Информационная система прогнозирования спроса на товары</p>
+        </div>
+        <label>Логин<input name="username" autocomplete="username" required></label>
+        <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
+        <button class="btn primary" type="submit">Войти</button>
+        <div id="login-error" class="error"></div>
+        <div class="small muted">Демо-учётные записи – нажмите, чтобы подставить:</div>
+        <div class="demo-users">
+          <button type="button" data-u="manager" data-p="manager123"><b>manager</b>Менеджер по закупкам</button>
+          <button type="button" data-u="analyst" data-p="analyst123"><b>analyst</b>Аналитик данных</button>
+          <button type="button" data-u="director" data-p="director123"><b>director</b>Руководитель</button>
+          <button type="button" data-u="admin" data-p="admin123"><b>admin</b>Администратор</button>
+        </div>
+        <div class="row" style="justify-content:space-between"><a href="#" id="forgot-link" class="small">Забыли пароль?</a><span class="small muted" id="app-version">версия __APP_V__ · __V__</span></div>
+      </form>
+    </div>
+  </section>
+
+  <!-- Приложение -->
+  <div id="app-view" class="hidden">
+    <nav id="sidebar" class="sidebar"></nav>
+    <header class="topbar">
+      <button class="icon-btn" id="menu-toggle" aria-label="Меню" data-icon="menu"></button>
+      <div class="page-title" id="page-title"></div>
+      <div class="spacer"></div>
+      <button class="icon-btn theme-toggle" title="Сменить тему"></button>
+      <button class="icon-btn" id="notif-btn" title="Уведомления"><span data-icon="bell"></span><span id="notif-count" class="badge hidden"></span></button>
+      <div class="user-chip"><div class="avatar" id="user-avatar"></div><div class="who"><b id="user-name"></b><span id="user-role"></span></div></div>
+      <button class="icon-btn" id="logout-btn" title="Выйти" data-icon="logout"></button>
+    </header>
+    <div id="notif-panel" class="card notif-panel hidden"></div>
+    <div id="backdrop" class="backdrop hidden"></div>
+    <main id="content" class="content"></main>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+  <div id="modal" class="modal hidden"><div class="card modal-card" id="modal-body"></div></div>
+  <script src="/static/app.js?v=__V__"></script>
+</body>
+</html>

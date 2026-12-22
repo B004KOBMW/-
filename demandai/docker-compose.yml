@@ -1,0 +1,39 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: demandai
+      POSTGRES_USER: demandai
+      POSTGRES_PASSWORD: demandai
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U demandai"]
+      interval: 5s
+      retries: 10
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://demandai:demandai@db:5432/demandai
+      SECRET_KEY: ${SECRET_KEY:-please-change-this-secret-key-in-production}
+      SEED_DEMO: "true"
+      TRAIN_ON_SEED: "true"
+      # kaggle – реальный датасет (скачивается при первом запуске), demo – синтетический пример
+      DATASET: ${DATASET:-kaggle}
+      SEED_ALGORITHMS: ${SEED_ALGORITHMS:-lightgbm,prophet,lstm}
+      # нужны, только если Kaggle перестанет отдавать датасет без ключа
+      KAGGLE_USERNAME: ${KAGGLE_USERNAME:-}
+      KAGGLE_KEY: ${KAGGLE_KEY:-}
+      KAGGLE_API_TOKEN: ${KAGGLE_API_TOKEN:-}
+    ports:
+      - "8000:8000"
+    volumes:
+      - appdata:/data
+
+volumes:
+  pgdata:
+  appdata:

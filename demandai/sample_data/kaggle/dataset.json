@@ -1,0 +1,16 @@
+{
+  "code": "kaggle",
+  "name": "Retail Sales Data (Kaggle)",
+  "url": "https://www.kaggle.com/datasets/berkayalan/retail-sales-data",
+  "license": "CC0: Public Domain",
+  "currency": "₺",
+  "country": "TR",
+  "synthetic": false,
+  "gaps_unknown": true,
+  "note": "реальные продажи розничной сети в Турции, товары и магазины обезличены",
+  "source_rows": 18264076,
+  "rows": 123378,
+  "series": 122,
+  "date_from": "2017-01-02",
+  "date_to": "2019-10-31"
+}
