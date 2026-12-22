@@ -23,6 +23,8 @@ VIEWS.scenario = async (at) => {
     <div class="callout">${ic("info")}<div id="w-note"></div></div>`;
   const pid = at.q.get("product"); if (pid) $("#w-prod").value = pid;
   let seq = 0, timer;
+  // без прогноза графики и таблица сценария пустые, поэтому скрыты
+  const rest = (on) => ["ch-w", "ch-c", "w-table", "w-note"].forEach((id) => $(`#${id}`).closest(".block, .callout").classList.toggle("hidden", !on));
   const label = () => {
     const p = +$("#w-price").value, d = +$("#w-promo").value;
     $("#w-pv").textContent = p ? pct0(p) : "как сейчас";
@@ -33,9 +35,9 @@ VIEWS.scenario = async (at) => {
     const body = { ...scopeBody("w"), product_id: +$("#w-prod").value || null, price_pct: +$("#w-price").value, promo_days: +$("#w-promo").value, horizon: +$("#w-h").value };
     let r;
     try { r = await api("/analytics/scenario", { method: "POST", body }); }
-    catch (e) { if (my === seq && $("#w-res")) $("#w-res").innerHTML = `<div class="card">${empty(esc(e.message), "alert")}</div>`; return; }
+    catch (e) { if (my === seq && $("#w-res")) { rest(false); $("#w-res").innerHTML = `<div class="card col" style="flex:1;justify-content:center;align-items:center;gap:14px">${empty(esc(e.message), "alert")}${can("manager", "analyst") ? `<a class="btn primary" href="#forecast">Открыть прогноз${ic("arrow")}</a>` : ""}</div>`; } return; }
     if (my !== seq || !$("#w-res")) return;
-    draw(r);
+    rest(true); draw(r);
   };
   const soon = () => { label(); clearTimeout(timer); timer = setTimeout(load, 160); };
   ["w-price", "w-promo"].forEach((id) => $(`#${id}`).addEventListener("input", soon));

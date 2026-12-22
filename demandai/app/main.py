@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from .api import admin, analytics, auth, data, forecasts, ml, reports
 from .config import BASE_DIR, settings
 from .db import Base, SessionLocal, engine
-from .seed import apply_names, refresh_old_demo, seed
+from .seed import apply_names, ensure_forecast, refresh_old_demo, seed
 from .services.integrations import start_scheduler, stop_scheduler
 
 # На Windows типы файлов берутся из реестра, и там .js/.css иногда записаны как text/plain –
@@ -53,6 +53,7 @@ async def lifespan(app: FastAPI):
         refresh_old_demo(db)
         seed(db)
         apply_names(db)
+        ensure_forecast(db)
     finally:
         db.close()
     if settings.enable_scheduler:

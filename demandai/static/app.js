@@ -654,6 +654,10 @@ function drawDashboard(k, o, days) {
   weeks("revenue"); bindSeg("k-metric", weeks);
 
   const attn = (mode) => {
+    if (!A.request_id) {
+      $("#k-attn").innerHTML = `<p class="muted">Чтобы увидеть, какие товары закончатся и где лишний запас, нужен прогноз по всей сети.</p>${can("manager", "analyst") ? `<a class="btn primary wide" style="margin-top:auto" href="#forecast">Построить прогноз${ic("arrow")}</a>` : ""}`;
+      return;
+    }
     const out = mode === "out", list = out ? A.running_out.slice(0, 5) : A.excess.slice(0, 5);
     const n = out ? A.counts.critical + A.counts.soon : A.counts.excess;
     const lim = Math.max(...A.running_out.map((x) => x.lead + A.rules.soon), 9);

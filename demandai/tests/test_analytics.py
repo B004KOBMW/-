@@ -117,3 +117,36 @@ def test_product_card(client, manager):
 def test_analytics_needs_role(client, admin):
     assert client.get(f"{API}/overview").status_code == 401
     assert client.get(f"{API}/overview", headers=admin).status_code == 403
+
+
+def test_first_forecast_is_ready_after_start(client):
+    """После первого запуска обзор, закупки и сценарии уже заполнены: прогноз по сети строится сам и один раз."""
+    from sqlalchemy import func, select
+
+    from app.db import SessionLocal
+    from app.models import ForecastRequest
+    from app.seed import ensure_forecast
+    with SessionLocal() as db:
+        first = db.scalar(select(ForecastRequest).order_by(ForecastRequest.id).limit(1))
+        assert (first.status, first.user_id, first.store_id, first.horizon_days) == ("done", None, None, 30)
+        n = db.scalar(select(func.count(ForecastRequest.id)))
+        assert ensure_forecast(db) is None and db.scalar(select(func.count(ForecastRequest.id))) == n
+
+
+def test_failed_first_forecast_leaves_no_trace(client, monkeypatch):
+    from sqlalchemy import func, select
+
+    from app.db import SessionLocal
+    from app.models import ForecastRequest
+    from app.seed import ensure_forecast
+    from app.services import analytics, forecasting
+
+    def broken(db, req, with_recommendations=True):
+        req.status, req.message = "error", "нет данных"
+        db.commit()
+
+    monkeypatch.setattr(analytics, "network_forecast", lambda db: None)
+    monkeypatch.setattr(forecasting, "run_forecast", broken)
+    with SessionLocal() as db:
+        n = db.scalar(select(func.count(ForecastRequest.id)))
+        assert ensure_forecast(db) is None and db.scalar(select(func.count(ForecastRequest.id))) == n

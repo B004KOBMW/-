@@ -115,6 +115,29 @@ def apply_names(db: Session) -> int:
     return n
 
 
+def ensure_forecast(db: Session, horizon: int = 30) -> ForecastRequest | None:
+    """Первый прогноз по всей сети: от него считаются обзор, закупки и «Что если».
+
+    Без него после первого запуска эти страницы были бы пустыми. Если прогноз по сети уже есть, ничего не делает."""
+    from .services.analytics import network_forecast
+    from .services.forecasting import run_forecast
+    if not settings.seed_demo or not db.scalar(select(MLModel.id).where(MLModel.is_active)) or network_forecast(db):
+        return None
+    req = ForecastRequest(horizon_days=horizon, status="new")
+    db.add(req)
+    db.commit()
+    run_forecast(db, req)
+    if req.status != "done":
+        log.warning("Первый прогноз не построен: %s", req.message)
+        for child in (ForecastResult, Recommendation):
+            db.execute(delete(child).where(child.request_id == req.id))
+        db.delete(req)
+        db.commit()
+        return None
+    log.info("Первый прогноз по сети готов: %s", req.message)
+    return req
+
+
 def seed(db: Session) -> None:
     ensure_roles(db)
     if not settings.seed_demo:
