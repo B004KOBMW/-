@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..config import BASE_DIR
@@ -44,7 +44,6 @@ def _sales_df(db: Session, date_from: date | None = None, date_to: date | None =
 
 
 def last_sales_date(db: Session) -> date | None:
-    from sqlalchemy import func
     return db.scalar(select(func.max(Sale.sale_date)))
 
 
@@ -91,7 +90,9 @@ def kpi(db: Session, days: int = 90, store_id: int | None = None, category_id: i
            .reset_index().sort_values("revenue", ascending=False).head(10))
     so_by_store = (with_stock.assign(so=with_stock["stock_left"] <= 0).groupby("store")["so"].mean() * 100
                    ).round(2).reset_index() if len(with_stock) else pd.DataFrame(columns=["store", "so"])
-    recs = db.scalars(select(Recommendation)).all()
+    # как и на странице закупок, считаются позиции только последнего расчёта, а не всех прошлых
+    recs = db.scalars(select(Recommendation).where(
+        Recommendation.request_id == select(func.max(Recommendation.request_id)).scalar_subquery())).all()
     return {
         "period": {"from": start.isoformat(), "to": end.isoformat(), "days": days},
         "cards": {

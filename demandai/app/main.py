@@ -10,7 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import admin, auth, data, forecasts, ml, reports
+from .api import admin, analytics, auth, data, forecasts, ml, reports
 from .config import BASE_DIR, settings
 from .db import Base, SessionLocal, engine
 from .seed import refresh_old_demo, seed
@@ -68,7 +68,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-for r in (auth.router, data.router, forecasts.router, ml.router, reports.router, admin.router):
+for r in (auth.router, data.router, forecasts.router, analytics.router, ml.router, reports.router, admin.router):
     app.include_router(r)
 
 
