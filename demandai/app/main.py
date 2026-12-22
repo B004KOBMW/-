@@ -22,7 +22,7 @@ for _ext, _type in {".js": "text/javascript", ".css": "text/css", ".svg": "image
                     ".json": "application/json", ".png": "image/png", ".woff2": "font/woff2"}.items():
     mimetypes.add_type(_type, _ext)
 
-APP_VERSION = "4.0"
+APP_VERSION = "4.1"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("demandai")

@@ -67,17 +67,17 @@ function hydrateIcons(root = document) {
 }
 
 // ------------------------------------------------------------------ тема и палитра графиков
-// Категориальная палитра проверена валидатором (светлая – на #ffffff, тёмная – на #161b22).
+// Категориальная палитра проверена валидатором (светлая – на #ffffff, тёмная – на #17211f).
 const PALETTE = {
-  light: ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"],
-  dark: ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"],
+  light: ["#0e8f7c", "#e0961a", "#4a7bd8", "#e2684e", "#8b68cf", "#5f9a2f", "#d2608f", "#1795c2"],
+  dark: ["#1f9f8b", "#c98a1c", "#5b8ae0", "#e06f55", "#9a7be0", "#6fa33c", "#d86a99", "#2b9cc6"],
 };
-const TYPE_SLOT = { grocery: 2, electronics: 0, clothing: 4 };      // цвет закреплён за типом магазина
+const TYPE_SLOT = { grocery: 0, electronics: 2, clothing: 6 };      // цвет закреплён за типом магазина
 const theme = () => document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
 const pal = () => PALETTE[theme()];
 const INK = {
-  light: { text: "#171a21", text2: "#5d6577", text3: "#8a91a1", line: "#e5e8f0", surface: "#ffffff", neutral: "#5d6577", accent: "#4f46e5" },
-  dark: { text: "#e8ebf1", text2: "#a2aab9", text3: "#737c8c", line: "#262d39", surface: "#161b22", neutral: "#a2aab9", accent: "#818cf8" },
+  light: { text: "#1b2b28", text2: "#55655f", text3: "#7b8a85", line: "#e3eae7", surface: "#ffffff", neutral: "#6d7d78", accent: "#0c7a6a", bad: "#bb3f35" },
+  dark: { text: "#e4ece9", text2: "#a3b3ad", text3: "#7e8f89", line: "#24322e", surface: "#17211f", neutral: "#a3b3ad", accent: "#6fcdb6", bad: "#f08d80" },
 };
 const ink = () => INK[theme()];
 
@@ -85,16 +85,17 @@ function registerThemes() {
   for (const t of ["light", "dark"]) {
     const k = INK[t];
     const axis = { axisLine: { lineStyle: { color: k.line } }, axisTick: { show: false }, axisLabel: { color: k.text2 },
-      splitLine: { lineStyle: { color: k.line, type: [4, 4] } }, nameTextStyle: { color: k.text3 } };
+      splitLine: { lineStyle: { color: k.line } }, nameTextStyle: { color: k.text3 } };
     echarts.registerTheme(`dai-${t}`, {
       color: PALETTE[t], backgroundColor: "transparent",
-      textStyle: { fontFamily: "Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif", color: k.text2 },
+      textStyle: { fontFamily: "Onest, system-ui, -apple-system, Segoe UI, Roboto, sans-serif", color: k.text2 },
       legend: { textStyle: { color: k.text2 }, icon: "roundRect", itemWidth: 12, itemHeight: 8, itemGap: 16 },
       tooltip: { backgroundColor: k.surface, borderColor: k.line, borderWidth: 1, textStyle: { color: k.text, fontSize: 12.5 },
         extraCssText: "border-radius:10px;box-shadow:0 10px 30px -10px rgba(0,0,0,.35);padding:8px 12px;" },
       categoryAxis: { ...axis, splitLine: { show: false } }, valueAxis: { ...axis, axisLine: { show: false } }, timeAxis: axis,
-      dataZoom: { borderColor: "transparent", backgroundColor: "transparent", fillerColor: t === "dark" ? "rgba(129,140,248,.12)" : "rgba(79,70,229,.08)",
-        dataBackground: { lineStyle: { color: k.text3 }, areaStyle: { color: k.line } }, handleStyle: { color: k.surface, borderColor: k.text3 },
+      dataZoom: { borderColor: "transparent", backgroundColor: "transparent", fillerColor: t === "dark" ? "rgba(111,205,182,.12)" : "rgba(12,122,106,.08)",
+        dataBackground: { lineStyle: { color: k.text3 }, areaStyle: { color: k.line } },
+        selectedDataBackground: { lineStyle: { color: k.accent, opacity: .6 }, areaStyle: { color: k.accent, opacity: .15 } }, handleStyle: { color: k.surface, borderColor: k.text3 },
         moveHandleStyle: { color: k.line }, textStyle: { color: k.text3 } },
       line: { symbol: "circle", symbolSize: 8, lineStyle: { width: 2 } },
       bar: { itemStyle: { borderRadius: [4, 4, 0, 0] } },
@@ -305,7 +306,7 @@ function heroChart() {
       { type: "line", data: lo, stack: "b", symbol: "none", lineStyle: { opacity: 0 } },
       { type: "line", data: hi, stack: "b", symbol: "none", lineStyle: { opacity: 0 }, areaStyle: { color: "rgba(255,255,255,.18)" } },
       { type: "line", data: hist, symbol: "none", smooth: true, lineStyle: { color: "rgba(255,255,255,.9)", width: 2 } },
-      { type: "line", data: fc, symbol: "none", smooth: true, lineStyle: { color: "#7dd3fc", width: 2.5, type: [6, 4] } },
+      { type: "line", data: fc, symbol: "none", smooth: true, lineStyle: { color: "#8fe0c8", width: 2.5, type: [6, 4] } },
     ],
   });
   window.addEventListener("resize", () => c.isDisposed() || c.resize());
@@ -523,10 +524,10 @@ VIEWS.dashboard = async () => {
     const c = k.cards, P = pal();
     const totalRev = k.top_products.reduce((a, t) => a + t.revenue, 0) || 1;
     $("#k-body").innerHTML = `
-      <div class="kpis">
+      <div class="kpis dash">
         ${kpiTile({ label: `Выручка, ${cur()}`, value: fshort(c.revenue), icon: "coins", delta: c.revenue_change, spark: true, id: "sp-rev" })}
         ${kpiTile({ label: "Продано, ед.", value: fshort(c.units), icon: "box", tone: "c2", delta: c.units_change, spark: true, id: "sp-qty" })}
-        ${kpiTile({ label: "Точность прогноза на неделю", value: c.forecast_accuracy === null ? "–" : fmt(c.forecast_accuracy, 1) + " %", icon: "target", tone: "c3", note: `${esc(c.active_model || "модель не обучена")}${c.model_wape !== null ? ` · WAPE по дням ${fmt(c.model_wape, 1)} %` : ""}` })}
+        ${kpiTile({ label: "Точность за неделю", value: c.forecast_accuracy === null ? "–" : fmt(c.forecast_accuracy, 1) + " %", icon: "target", tone: "c3", note: `${esc(c.active_model || "модель не обучена")}${c.model_wape !== null ? ` · WAPE по дням ${fmt(c.model_wape, 1)} %` : ""}` })}
         ${kpiTile({ label: "Уровень дефицита", value: c.stockout_rate === null ? "–" : fmt(c.stockout_rate, 2) + " %", icon: "alert", tone: "c4", delta: c.stockout_change, invert: true })}
         ${kpiTile({ label: "Оборачиваемость запасов", value: fmt(c.inventory_turnover, 1), icon: "refresh", tone: "c5", note: `запас ≈ ${fmt(c.days_of_supply, 1)} дн. продаж` })}
         ${kpiTile({ label: "Рекомендации к заказу", value: fmt(c.recommendations_open), icon: "cart", tone: "c6", note: `утверждено ${fmt(c.recommendations_approved)}${c.realized_mape !== null ? ` · факт. MAPE ${fmt(c.realized_mape, 1)} %` : ""}` })}
@@ -544,7 +545,7 @@ VIEWS.dashboard = async () => {
         <tbody>${k.top_products.map((t, i) => `<tr><td class="muted">${i + 1}</td><td><code>${esc(t.sku)}</code></td><td>${esc(t.product)}</td><td class="num">${fmt(t.quantity)}</td><td class="num"><b>${fmt(t.revenue)}</b></td>
           <td><div class="share"><span style="width:${(t.revenue / totalRev * 100).toFixed(1)}%"></span></div></td></tr>`).join("")}</tbody></table></div></div>`;
 
-    sparkline($("#sp-rev"), weekly(k.daily.revenue), P[0]);
+    sparkline($("#sp-rev"), weekly(k.daily.revenue), "#8fe0c8");
     sparkline($("#sp-qty"), weekly(k.daily.quantity), P[1]);
 
     const daily = (metric) => {
@@ -570,7 +571,7 @@ VIEWS.dashboard = async () => {
     const st = k.by_store.sort((a, b) => b.quantity - a.quantity);
     hbar($("#ch-store"), st.map((x) => ({ name: x.store, value: x.quantity })), { colors: st.map((x) => typeColor(storeByName(x.store)?.store_type)), labelWidth: 160 });
     const so = k.stockout_by_store.sort((a, b) => b.stockout_rate - a.stockout_rate);
-    hbar($("#ch-so"), so.map((x) => ({ name: x.store, value: x.stockout_rate })), { color: theme() === "dark" ? "#f07070" : "#d12f30", unit: " %", digits: 1, labelWidth: 160 });
+    hbar($("#ch-so"), so.map((x) => ({ name: x.store, value: x.stockout_rate })), { color: ink().bad, unit: " %", digits: 1, labelWidth: 160 });
   };
   $("#k-days").addEventListener("change", load);
   bindTypeFilters("k", load, { allStores: "Вся сеть" });
@@ -853,7 +854,7 @@ VIEWS.models = async () => {
       tooltip: { trigger: "axis", axisPointer: { type: "shadow" }, valueFormatter: (v) => fmt(v, 2) + (mode === "abs" ? "" : " %") },
       legend: { top: 0 }, grid: { left: 8, right: 16, top: 36, bottom: 8, containLabel: true },
       xAxis: { type: "category", data: L.map((m) => m.name.replace(/ v\d+$/, "")) }, yAxis: { type: "value" },
-      series: keys.map((k, i) => ({ name: k.toUpperCase(), type: "bar", barMaxWidth: 34, barGap: "12%", itemStyle: { color: P[i === 0 ? 0 : 6] },
+      series: keys.map((k, i) => ({ name: k.toUpperCase(), type: "bar", barMaxWidth: 34, barGap: "12%", itemStyle: { color: P[i === 0 ? 0 : 2] },
         label: { show: true, position: "top", color: ink().text2, formatter: (p) => fmt(p.value, 1) }, data: L.map((m) => m[k]) })),
     });
   };
