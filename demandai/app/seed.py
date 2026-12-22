@@ -14,7 +14,7 @@ from .models import (ROLES, Category, ExternalFactor, ForecastRequest, ForecastR
 from .security import hash_password
 from .services.importer import import_dataframe, read_table
 from .services.integrations import refresh_external_factors
-from .services.settings_store import set_setting
+from .services.settings_store import get_setting, set_setting
 
 log = logging.getLogger("demandai")
 
@@ -82,6 +82,60 @@ def refresh_old_demo(db: Session) -> bool:
         db.execute(delete(table))
     db.commit()
     return True
+
+
+def apply_names(db: Session) -> int:
+    """Даёт понятные названия базе с датасетом Kaggle, созданной до версии 5.0.
+
+    Меняются только прежние автоматические названия («Товар P0103», «Группа H0003», «Магазин S0085 (формат 1)»):
+    то, что пользователь переименовал сам, остаётся. Идентификаторы прежние, поэтому модели и прогнозы не сбиваются."""
+    from .datasets import kaggle_names as names
+    ds = get_setting(db, "dataset")
+    if ds.get("code") != "kaggle":
+        return 0
+    n = 0
+    for p in db.scalars(select(Product)):
+        if p.name == f"Товар {p.sku}" and p.name != names.product_name(p.sku):
+            p.name = names.product_name(p.sku)
+            n += 1
+    taken = set(db.scalars(select(Category.name)))
+    for c in db.scalars(select(Category)):
+        new = names.category_name(c.name.removeprefix("Группа "))
+        if c.name.startswith("Группа ") and new != c.name and new not in taken:
+            c.name = new
+            n += 1
+    for s in db.scalars(select(Store)):
+        if s.name.startswith(f"Магазин {s.code}") and s.code in names.STORES:
+            s.name = names.store_name(s.code)
+            n += 1
+    if n:
+        set_setting(db, "dataset", {**ds, "note": names.NOTE})
+        db.commit()
+        log.info("Условные названия присвоены: %s", n)
+    return n
+
+
+def ensure_forecast(db: Session, horizon: int = 30) -> ForecastRequest | None:
+    """Первый прогноз по всей сети: от него считаются обзор, закупки и «Что если».
+
+    Без него после первого запуска эти страницы были бы пустыми. Если прогноз по сети уже есть, ничего не делает."""
+    from .services.analytics import network_forecast
+    from .services.forecasting import run_forecast
+    if not settings.seed_demo or not db.scalar(select(MLModel.id).where(MLModel.is_active)) or network_forecast(db):
+        return None
+    req = ForecastRequest(horizon_days=horizon, status="new")
+    db.add(req)
+    db.commit()
+    run_forecast(db, req)
+    if req.status != "done":
+        log.warning("Первый прогноз не построен: %s", req.message)
+        for child in (ForecastResult, Recommendation):
+            db.execute(delete(child).where(child.request_id == req.id))
+        db.delete(req)
+        db.commit()
+        return None
+    log.info("Первый прогноз по сети готов: %s", req.message)
+    return req
 
 
 def seed(db: Session) -> None:

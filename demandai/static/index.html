@@ -2,10 +2,10 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <title>DemandAI – прогнозирование спроса</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%224%22 fill=%22%234f46e5%22/%3E%3Cpath d=%22M3 11l3-3 2 2 5-5%22 stroke=%22white%22 stroke-width=%221.7%22 fill=%22none%22 stroke-linecap=%22round%22/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%225%22 fill=%22%231b1a24%22/%3E%3Cpath d=%22M3 11l3-3 2 2 5-5%22 stroke=%22%23d2f26b%22 stroke-width=%221.7%22 fill=%22none%22 stroke-linecap=%22round%22/%3E%3C/svg%3E">
   <script>
     // тема применяется до отрисовки, чтобы не было «вспышки» светлого фона
     (function () {
@@ -13,6 +13,7 @@
       document.documentElement.setAttribute("data-theme", t);
     })();
   </script>
+  <link rel="preload" href="/static/fonts/unbounded-cyrillic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/style.css?v=__V__">
   <script src="/static/vendor/echarts.min.js?v=__V__"></script>
 </head>
@@ -20,60 +21,55 @@
   <!-- Вход -->
   <section id="login-view" class="login hidden">
     <div class="login-hero">
-      <div class="logo"><span class="brand-mark" data-icon="trend"></span>DemandAI</div>
-      <div>
-        <h1>Прогноз спроса и план закупок за минуты</h1>
-        <p>ИИ-модели LightGBM, Prophet и LSTM учитывают сезонность, праздники, промоакции и погоду, а система
-          сама рассчитывает, что и когда заказать.</p>
-        <div id="hero-chart" class="hero-chart"></div>
+      <div class="block lav hero-main">
+        <div class="logo"><span class="brand-mark" data-icon="trend"></span>DemandAI</div>
+        <h1>Сколько купят завтра и что заказать сегодня</h1>
+        <div id="hero-chart" class="hero-chart" aria-hidden="true"></div>
       </div>
-      <div class="hero-points">
-        <span data-icon="target">Интервалы 80 % и 95 %</span>
-        <span data-icon="cart">Рекомендации по закупкам</span>
-        <span data-icon="file">Отчёты XLSX, PDF, CSV</span>
-      </div>
+      <div class="block ink"><b>3 модели ИИ</b><span>LightGBM, Prophet и LSTM сравниваются на реальных продажах, работает лучшая</span></div>
+      <div class="block lime"><b>Заказ готов</b><span>Система считает, что, сколько и когда заказать каждому магазину</span></div>
     </div>
     <div class="login-side">
-      <button class="icon-btn theme-float theme-toggle" title="Сменить тему"></button>
       <form id="login-form" class="card login-card">
-        <div>
-          <h2>Вход в систему</h2>
-          <p class="muted small" style="margin:4px 0 0">Информационная система прогнозирования спроса на товары</p>
-        </div>
+        <div class="row between"><h2>Вход</h2><button type="button" class="icon-btn theme-toggle" title="Сменить тему"></button></div>
         <label>Логин<input name="username" autocomplete="username" required></label>
         <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
-        <button class="btn primary" type="submit">Войти</button>
-        <div id="login-error" class="error"></div>
-        <div class="small muted">Демо-учётные записи – нажмите, чтобы подставить:</div>
+        <button class="btn primary big" type="submit">Войти</button>
+        <div id="login-error" class="error" role="alert"></div>
+        <div class="small muted">Демо-доступ, нажмите на роль:</div>
         <div class="demo-users">
           <button type="button" data-u="manager" data-p="manager123"><b>manager</b>Менеджер по закупкам</button>
           <button type="button" data-u="analyst" data-p="analyst123"><b>analyst</b>Аналитик данных</button>
           <button type="button" data-u="director" data-p="director123"><b>director</b>Руководитель</button>
           <button type="button" data-u="admin" data-p="admin123"><b>admin</b>Администратор</button>
         </div>
-        <div class="row" style="justify-content:space-between"><a href="#" id="forgot-link" class="small">Забыли пароль?</a><span class="small muted" id="app-version">версия __APP_V__ · __V__</span></div>
+        <div class="row between"><a href="#" id="forgot-link" class="small">Забыли пароль?</a><span class="small muted" id="app-version">версия __APP_V__ · __V__</span></div>
       </form>
     </div>
   </section>
 
   <!-- Приложение -->
   <div id="app-view" class="hidden">
-    <nav id="sidebar" class="sidebar"></nav>
     <header class="topbar">
-      <button class="icon-btn" id="menu-toggle" aria-label="Меню" data-icon="menu"></button>
-      <div class="page-title" id="page-title"></div>
-      <div class="spacer"></div>
-      <button class="icon-btn theme-toggle" title="Сменить тему"></button>
-      <button class="icon-btn" id="notif-btn" title="Уведомления"><span data-icon="bell"></span><span id="notif-count" class="badge hidden"></span></button>
-      <div class="user-chip"><div class="avatar" id="user-avatar"></div><div class="who"><b id="user-name"></b><span id="user-role"></span></div></div>
-      <button class="icon-btn" id="logout-btn" title="Выйти" data-icon="logout"></button>
+      <a class="logo" id="home-link" href="#"><span class="brand-mark" data-icon="trend"></span><span class="logo-text">DemandAI</span></a>
+      <nav id="mainnav" class="mainnav" aria-label="Разделы"></nav>
+      <div class="top-actions">
+        <button class="cap" id="search-btn" title="Поиск (Ctrl+K)"><span data-icon="search"></span><span class="cap-text">Найти</span><kbd>Ctrl K</kbd></button>
+        <button class="cap round" id="notif-btn" title="Уведомления"><span data-icon="bell"></span><span id="notif-count" class="badge hidden"></span></button>
+        <button class="avatar" id="user-btn" title="Профиль и настройки" aria-haspopup="true"></button>
+      </div>
     </header>
-    <div id="notif-panel" class="card notif-panel hidden"></div>
-    <div id="backdrop" class="backdrop hidden"></div>
+    <div id="notif-panel" class="card popover notif-panel hidden"></div>
+    <div id="user-panel" class="card popover user-panel hidden"></div>
     <main id="content" class="content"></main>
+    <nav id="tabbar" class="tabbar" aria-label="Разделы"></nav>
   </div>
-  <div id="toast" class="toast hidden"></div>
+  <div id="palette" class="palette hidden" role="dialog" aria-label="Поиск"><div class="card palette-card">
+    <div class="palette-input"><span data-icon="search"></span><input id="palette-q" placeholder="Товар, магазин или раздел" autocomplete="off" spellcheck="false"><kbd>Esc</kbd></div>
+    <div id="palette-list" class="palette-list"></div></div></div>
+  <div id="toast" class="toast hidden" role="status"></div>
   <div id="modal" class="modal hidden"><div class="card modal-card" id="modal-body"></div></div>
   <script src="/static/app.js?v=__V__"></script>
+  <script src="/static/insights.js?v=__V__"></script>
 </body>
 </html>
